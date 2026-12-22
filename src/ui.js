@@ -3,6 +3,7 @@
  */
 
 import {
+  APP_NAME,
   DEFAULT_API_URL,
   DEFAULT_TRIP_DAYS,
   MIN_TRIP_DAYS,
@@ -35,8 +36,8 @@ import {
   buildNaverMapUrl,
   buildKakaoMapUrl,
   buildGoogleMapUrl
-} from './constants.js?v=12';
-import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=12';
+} from './constants.js?v=13';
+import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=13';
 
 /**
  * Apple SF Symbols × Threads 스타일 미니멀 모노크롬 SVG 아웃라인 아이콘
@@ -101,7 +102,7 @@ export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {})
   const { data, ui, mode, userName, showNicknameBar, activeUsers, syncStatus, pinProtected } = state;
   const meta = data.meta || {};
   const tripDays = clampTripDays(meta.days ?? DEFAULT_TRIP_DAYS);
-  const title = meta.title || '우리 가족 여행';
+  const title = meta.title || APP_NAME;
   const dateRange = formatTripDateRange(meta.startDate, tripDays);
   const syncBadge = getSyncBadgeInfo(syncStatus, mode);
   const onlineList = activeUsers && activeUsers.length > 0 ? activeUsers : [userName];
@@ -1582,7 +1583,7 @@ export function renderPinPromptModal(errorMessage) {
         <div class="modal-header">
           <h2 class="modal-title">가족 비밀번호(PIN) 입력</h2>
         </div>
-        <p class="setup-desc">이 여행 플래너는 가족 PIN으로 보호되어 있어요. PIN을 한 번만 입력하면 이 기기에 기억됩니다.</p>
+        <p class="setup-desc">이 jTravel 여행은 가족 PIN으로 보호되어 있어요. PIN을 한 번만 입력하면 이 기기에 기억됩니다.</p>
         ${errorMessage ? `<div class="highlight-box highlight-danger">${escapeHtml(errorMessage)}</div>` : ''}
         <form data-form="submit-pin">
           <div class="form-group">

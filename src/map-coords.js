@@ -9,8 +9,8 @@ import {
   clampTripDays,
   normalizeTime,
   getScheduledDaysForPlace
-} from './constants.js?v=12';
-import { extractFirstUrl } from './share.js?v=12';
+} from './constants.js?v=13';
+import { extractFirstUrl } from './share.js?v=13';
 
 export const GEOCODE_CACHE_KEY = 'ftp_geocode_cache_v1';
 const GEOCODE_MISS_TTL_MS = 10 * 60 * 1000; // 10분

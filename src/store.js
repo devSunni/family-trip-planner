@@ -2,8 +2,9 @@
  * 중앙 상태 스토어 + 5초 실시간 폴링 + 0ms 낙관적 UI(Optimistic Updates) + Stale Poll 역전 차단 + 충돌 처리
  */
 
-import { AppsScriptClient, LocalDemoClient } from './api.js?v=12';
+import { AppsScriptClient, LocalDemoClient } from './api.js?v=13';
 import {
+  APP_NAME,
   DEFAULT_USER_NAME,
   DEFAULT_API_URL,
   DEFAULT_TRIP_DAYS,
@@ -14,14 +15,14 @@ import {
   encodeScheduleMemoWithDay,
   normalizeTime,
   normalizeDate
-} from './constants.js?v=12';
+} from './constants.js?v=13';
 import {
   STORAGE_KEYS,
   parseShareHashParams,
   isValidAppsScriptUrl,
   extractFirstUrl,
   normalizeTripId
-} from './share.js?v=12';
+} from './share.js?v=13';
 
 export const POLL_INTERVAL_MS = 5000;
 
@@ -110,7 +111,7 @@ export class TripStore {
       lastSyncedAt: null,
       errorMessage: '',
       data: {
-        meta: { title: '우리 가족 여행', startDate: '', days: DEFAULT_TRIP_DAYS, notice: '' },
+        meta: { title: APP_NAME, startDate: '', days: DEFAULT_TRIP_DAYS, notice: '' },
         schedule: [],
         restaurants: [],
         checklist: []
@@ -1101,7 +1102,7 @@ function normalizeMeta(rawMeta) {
   const m = rawMeta || {};
   const parsed = parseMetaNoticeAndDays(m.notice, m.days);
   return {
-    title: m.title || '우리 가족 여행',
+    title: m.title || APP_NAME,
     startDate: normalizeDate(m.startDate),
     days: parsed.days,
     notice: parsed.notice,

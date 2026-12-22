@@ -2,8 +2,9 @@
  * 앱 진입점 (부트스트랩, 이벤트 위임, Apple 뒤로가기, 스크롤 컴팩트 헤더, 실시간 동기화)
  */
 
-import { TripStore, resolveBackNavigation } from './store.js?v=12';
+import { TripStore, resolveBackNavigation } from './store.js?v=13';
 import {
+  APP_NAME,
   DEFAULT_API_URL,
   DEFAULT_TRIP_DAYS,
   clampTripDays,
@@ -13,7 +14,7 @@ import {
   normalizeDate,
   buildScheduleDraftFromPlace,
   getPlaceCategoryMeta
-} from './constants.js?v=12';
+} from './constants.js?v=13';
 import {
   STORAGE_KEYS,
   buildShareLink,
@@ -23,7 +24,7 @@ import {
   inferPlaceCategory,
   extractFirstUrl,
   mergeAddressIntoMemo
-} from './share.js?v=12';
+} from './share.js?v=13';
 import {
   renderApp,
   renderPlacesResults,
@@ -37,8 +38,8 @@ import {
   renderConflictModal,
   renderPinPromptModal,
   showToast
-} from './ui.js?v=12';
-import { PlacesMapController } from './map.js?v=12';
+} from './ui.js?v=13';
+import { PlacesMapController } from './map.js?v=13';
 
 const store = new TripStore();
 const appRoot = document.getElementById('app');
@@ -272,7 +273,16 @@ function patchMountedPlacesMapChrome(nextHtml) {
   placesMap.sync(store.state, filtered);
 }
 
+function syncDocumentTitle() {
+  const tripTitle = String(store.state.data?.meta?.title || '').trim();
+  const nextTitle = tripTitle && tripTitle !== APP_NAME ? `${tripTitle} · ${APP_NAME}` : APP_NAME;
+  if (document.title !== nextTitle) {
+    document.title = nextTitle;
+  }
+}
+
 function syncPinModalState() {
+  syncDocumentTitle();
   if (store.state.pinRequired && !currentModalOpen) {
     openModal(renderPinPromptModal(store.state.pinError), { pushHistory: false });
   } else if (!store.state.pinRequired && modalRoot.querySelector('[data-form="submit-pin"]')) {
@@ -1164,7 +1174,7 @@ document.addEventListener('submit', async (event) => {
         days = calculateTripDaysFromRange(startDate, endDate, days);
       }
       const meta = {
-        title: String(fd.get('title') || '').trim() || '우리 가족 여행',
+        title: String(fd.get('title') || '').trim() || APP_NAME,
         startDate,
         days,
         notice: String(fd.get('notice') || '').trim()
@@ -1423,7 +1433,7 @@ document.addEventListener('submit', async (event) => {
       const res = await store.syncNow({ forceFull: true });
       if (res?.ok) {
         closeModal({ fromPopstate: true });
-        showToast('가족 여행 플래너에 입장했어요.', 'success');
+        showToast(`${APP_NAME}에 입장했어요.`, 'success');
       } else {
         openModal(renderPinPromptModal(res?.message || '비밀번호가 일치하지 않습니다.'), { pushHistory: false });
       }

@@ -5,6 +5,7 @@
  */
 
 import {
+  APP_NAME,
   createInitialData,
   getSlotMeta,
   DEFAULT_USER_NAME,
@@ -12,8 +13,8 @@ import {
   clampTripDays,
   normalizeTime,
   normalizeDate
-} from './constants.js?v=12';
-import { STORAGE_KEYS, extractFirstUrl, normalizeTripId } from './share.js?v=12';
+} from './constants.js?v=13';
+import { STORAGE_KEYS, extractFirstUrl, normalizeTripId } from './share.js?v=13';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -255,7 +256,7 @@ export class LocalDemoClient {
     const now = new Date().toISOString();
     data.meta = {
       ...data.meta,
-      title: (meta.title || '').trim() || '우리 가족 여행',
+      title: (meta.title || '').trim() || APP_NAME,
       startDate: meta.startDate !== undefined ? normalizeDate(meta.startDate) : normalizeDate(data.meta.startDate),
       days: meta.days !== undefined ? clampTripDays(meta.days) : clampTripDays(data.meta.days ?? DEFAULT_TRIP_DAYS),
       notice: meta.notice !== undefined ? meta.notice : data.meta.notice,

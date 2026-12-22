@@ -1,34 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#1C1C1E"/>
+      <stop offset="0%" stop-color="#19191B"/>
       <stop offset="100%" stop-color="#0E0E10"/>
-    </linearGradient>
-    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.45"/>
     </linearGradient>
   </defs>
   <rect width="512" height="512" fill="url(#bg)"/>
-  <rect x="214" y="138" width="84" height="5" rx="2.5" fill="url(#accent)"/>
   <text
     x="256"
-    y="296"
+    y="290"
     text-anchor="middle"
     fill="#FFFFFF"
-    font-family="'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', -apple-system, BlinkMacSystemFont, sans-serif"
-    font-size="168"
+    font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif"
+    font-size="110"
     font-weight="800"
-    letter-spacing="-6"
-  >여행</text>
-  <text
-    x="261.5"
-    y="376"
-    text-anchor="middle"
-    fill="#8E8E93"
-    font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Noto Sans KR', sans-serif"
-    font-size="30"
-    font-weight="600"
-    letter-spacing="11"
-  >TRIP</text>
+    letter-spacing="-1.5"
+  ><tspan fill="#007AFF">j</tspan><tspan fill="#FFFFFF" dx="1">Travel</tspan></text>
 </svg>

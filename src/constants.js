@@ -2,6 +2,7 @@
  * 상수, 카테고리, 식사 슬롯, 유연한 여행 일수(1~14일), 날짜/지도 유틸리티
  */
 
+export const APP_NAME = 'jTravel';
 export const DEFAULT_USER_NAME = '가족';
 
 export const MIN_TRIP_DAYS = 1;
@@ -578,7 +579,7 @@ export function getNextFridayDateStr() {
 export function createInitialData() {
   return {
     meta: {
-      title: '우리 가족 여행',
+      title: APP_NAME,
       startDate: '',
       days: DEFAULT_TRIP_DAYS,
       notice: '',
