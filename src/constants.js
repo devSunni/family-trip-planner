@@ -138,10 +138,27 @@ export function calculateTripDaysFromRange(startDateStr, endDateStr, fallback = 
 }
 
 /**
- * 추후 가족 공용 Google Apps Script 웹 앱 URL(/exec)이 확정되면 여기에 입력해 두면
- * 별도 설정이나 해시(#api=...) 없이도 모든 가족이 바로 공용 시트에 자동 연결됩니다.
+ * 기본 백엔드 URL: Firebase Realtime Database (0.2초 실시간 SSE 동기화)
+ * (구글 Apps Script URL을 설정에서 직접 입력하면 Google Sheets 백엔드도 그대로 호환됩니다.)
  */
-export const DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbzGg_DWhj-eK_NORDbk58CLrlhjQoMq-9bDKQggdCJSmsnAx70g7WxNbupvbSCmfgdaoQ/exec';
+export const DEFAULT_API_URL = 'https://jtravel-66d59-default-rtdb.asia-southeast1.firebasedatabase.app';
+
+export const LEGACY_DEFAULT_APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzGg_DWhj-eK_NORDbk58CLrlhjQoMq-9bDKQggdCJSmsnAx70g7WxNbupvbSCmfgdaoQ/exec';
+
+/**
+ * Firebase Realtime Database URL 여부 판별 (.firebasedatabase.app / .firebaseio.com)
+ */
+export function isFirebaseUrl(url) {
+  if (!url || typeof url !== 'string') return false;
+  try {
+    const parsed = new URL(url.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host.endsWith('.firebasedatabase.app') || host.endsWith('.firebaseio.com');
+  } catch {
+    return false;
+  }
+}
 
 export const QUICK_NICKNAMES = ['아빠', '엄마', '우리집', '큰집', '작은집', '민수네', '지영네'];
 

@@ -8,6 +8,7 @@ import {
   DEFAULT_TRIP_DAYS,
   MIN_TRIP_DAYS,
   MAX_TRIP_DAYS,
+  isFirebaseUrl,
   SCHEDULE_CATEGORIES,
   PLACE_CATEGORIES,
   MEAL_SLOTS,
@@ -36,8 +37,8 @@ import {
   buildNaverMapUrl,
   buildKakaoMapUrl,
   buildGoogleMapUrl
-} from './constants.js?v=13';
-import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=13';
+} from './constants.js?v=15';
+import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=15';
 
 /**
  * Apple SF Symbols × Threads 스타일 미니멀 모노크롬 SVG 아웃라인 아이콘
@@ -99,12 +100,12 @@ function getEffectiveTripDays(data) {
 }
 
 export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {}) {
-  const { data, ui, mode, userName, showNicknameBar, activeUsers, syncStatus, pinProtected } = state;
+  const { data, ui, mode, backendType, userName, showNicknameBar, activeUsers, syncStatus, pinProtected } = state;
   const meta = data.meta || {};
   const tripDays = clampTripDays(meta.days ?? DEFAULT_TRIP_DAYS);
   const title = meta.title || APP_NAME;
   const dateRange = formatTripDateRange(meta.startDate, tripDays);
-  const syncBadge = getSyncBadgeInfo(syncStatus, mode);
+  const syncBadge = getSyncBadgeInfo(syncStatus, mode, backendType);
   const onlineList = activeUsers && activeUsers.length > 0 ? activeUsers : [userName];
 
   const scheduleCount = data.schedule.length;
@@ -168,10 +169,10 @@ export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {})
       ${mode === 'demo' ? `
         <div class="demo-banner" role="region" aria-label="체험 모드 안내">
           <div>
-            <strong>체험 모드 (내 기기에만 저장됨)</strong> — 구글 시트를 연결하면 로그인 없이 가족이 실시간 공유됩니다.
+            <strong>체험 모드 (내 기기에만 저장됨)</strong> — Firebase 또는 구글 시트를 연결하면 로그인 없이 가족이 실시간 공유됩니다.
           </div>
           <button type="button" class="btn btn-sm btn-primary" data-action="switch-tab" data-tab="setup">
-            시트 연결하기
+            연결 설정
           </button>
         </div>
       ` : ''}
@@ -236,7 +237,7 @@ export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {})
   `;
 }
 
-function getSyncBadgeInfo(syncStatus, mode) {
+function getSyncBadgeInfo(syncStatus, mode, backendType = 'firebase') {
   if (mode === 'demo') {
     return { label: '로컬 저장', className: 'pill-sync-demo' };
   }
@@ -246,7 +247,10 @@ function getSyncBadgeInfo(syncStatus, mode) {
     case 'syncing':
       return { label: '동기화 중', className: 'pill-sync-syncing' };
     case 'synced':
-      return { label: '실시간 동기화', className: 'pill-sync-synced' };
+      return {
+        label: backendType === 'firebase' ? 'Firebase 실시간' : '실시간 동기화',
+        className: 'pill-sync-synced'
+      };
     case 'offline':
       return { label: '오프라인', className: 'pill-sync-offline' };
     case 'error':
@@ -875,25 +879,33 @@ function renderChecklistTab(state) {
  * =========================== */
 
 function renderSetupTab(state, { codeGsText, codeGsLoaded }) {
-  const { mode, apiUrl, tripId = '', savedTrips = [], defaultApiUrl, isDefaultSheet, pin, pinProtected, errorMessage } = state;
+  const { mode, backendType, apiUrl, tripId = '', savedTrips = [], defaultApiUrl, isDefaultSheet, pin, pinProtected, errorMessage } = state;
   const pageUrl = typeof window !== 'undefined' ? window.location.href : '';
   const effectiveDefault = defaultApiUrl !== undefined ? defaultApiUrl : DEFAULT_API_URL;
   const shareUrl = buildShareLink(pageUrl, apiUrl, effectiveDefault, tripId);
+  const isFirebase = mode === 'remote' && (backendType === 'firebase' || isFirebaseUrl(apiUrl));
+  const isDefaultFirebase = isFirebaseUrl(effectiveDefault);
+  const preferNamespaceSplit = isFirebase || (mode !== 'remote' && isDefaultFirebase);
 
   return `
     <div class="setup-grid">
       <section class="setup-card">
         <h2>여행 분리 · 관리</h2>
         <p class="setup-desc">
-          여행마다 <strong>별도 구글 시트 파일(권장)</strong> 또는 <strong>독립 여행 ID(tripId)</strong>로 분리해 한 파일에 데이터가 중복 누적되거나 용량이 커지지 않게 관리합니다.
+          ${preferNamespaceSplit
+            ? '여행마다 독립된 <strong>Firebase 경로(<code>/trips/여행ID</code>)</strong>로 즉시 분리됩니다. 별도 서버 설정 없이 새 여행과 공유 링크를 바로 만들 수 있어요.'
+            : '여행마다 <strong>별도 백엔드 URL</strong> 또는 <strong>독립 여행 ID(tripId)</strong>로 분리해 데이터가 섞이지 않게 관리합니다.'}
         </p>
 
         <div class="trip-workspace-list" data-testid="trip-workspace-list">
           ${savedTrips.map((trip) => {
             const isActive = mode === 'remote' && trip.apiUrl === apiUrl && (trip.tripId || '') === (tripId || '');
+            const tripIsFb = isFirebaseUrl(trip.apiUrl);
             const modeLabel = trip.isDefault
-              ? '기본 공용 시트'
-              : (trip.tripId ? `분리 ID: ${trip.tripId}` : '별도 시트 파일');
+              ? (tripIsFb ? '기본 Firebase 실시간 (/trips/default)' : '기본 공용 시트')
+              : (trip.tripId
+                ? (tripIsFb ? `Firebase 경로: /trips/${trip.tripId}` : `분리 ID: ${trip.tripId}`)
+                : (tripIsFb ? '별도 Firebase DB' : '별도 구글 시트'));
             return `
               <div class="trip-workspace-item ${isActive ? 'is-active' : ''}">
                 <div class="trip-workspace-info">
@@ -918,42 +930,50 @@ function renderSetupTab(state, { codeGsText, codeGsLoaded }) {
         </div>
 
         <form class="trip-add-box" data-form="add-trip-workspace">
-          <div class="trip-add-title">새 여행 분리 추가</div>
+          <div class="trip-add-title">새 여행 추가</div>
           <div class="form-group">
             <label class="form-label" for="new-trip-label">여행 이름 <span class="req">*</span></label>
             <input id="new-trip-label" name="label" type="text" class="form-input" placeholder="예: 오사카 가족여행" maxlength="40" required>
           </div>
           <div class="form-group">
-            <label class="form-label" for="new-trip-mode">서버 저장 분리 방식</label>
+            <label class="form-label" for="new-trip-mode">저장 분리 방식</label>
             <select id="new-trip-mode" name="splitMode" class="form-select" data-trip-split-mode="1">
-              <option value="sheet">새 구글 시트 파일 분리 (권장 · 서버 용량 최적화)</option>
-              <option value="namespace">같은 시트 내 여행 ID 분리 (tripId 전용 탭)</option>
+              <option value="namespace" ${preferNamespaceSplit ? 'selected' : ''}>${preferNamespaceSplit ? 'Firebase 여행 ID로 즉시 분리 (권장 · 설정 불필요)' : '같은 백엔드 내 여행 ID 분리 (tripId)'}</option>
+              <option value="sheet" ${!preferNamespaceSplit ? 'selected' : ''}>별도 백엔드 URL 연결 (Firebase / 구글 시트)</option>
             </select>
           </div>
-          <div class="form-group" data-trip-field="sheet">
-            <label class="form-label" for="new-trip-url">새 시트 Apps Script URL <span class="req">*</span></label>
-            <input id="new-trip-url" name="apiUrl" type="url" class="form-input" placeholder="https://script.google.com/macros/s/.../exec">
+          <div class="form-group" data-trip-field="namespace" ${preferNamespaceSplit ? '' : 'hidden'}>
+            <label class="form-label" for="new-trip-id">여행 ID (영문·숫자) <span class="opt">비우면 자동 생성</span></label>
+            <input id="new-trip-id" name="tripId" type="text" class="form-input" placeholder="예: osaka2026" maxlength="24" pattern="[A-Za-z0-9_-]*">
           </div>
-          <div class="form-group" data-trip-field="namespace" hidden>
-            <label class="form-label" for="new-trip-id">여행 ID (영문·숫자) <span class="opt">예: osaka2026</span></label>
-            <input id="new-trip-id" name="tripId" type="text" class="form-input" placeholder="예: osaka2026" maxlength="24" pattern="[A-Za-z0-9_-]+">
+          <div class="form-group" data-trip-field="sheet" ${preferNamespaceSplit ? 'hidden' : ''}>
+            <label class="form-label" for="new-trip-url">백엔드 URL <span class="req">*</span></label>
+            <input id="new-trip-url" name="apiUrl" type="url" class="form-input" placeholder="https://...firebasedatabase.app 또는 https://script.google.com/.../exec">
           </div>
-          <button type="submit" class="btn btn-sm btn-primary">분리 여행 추가 & 전환</button>
+          <button type="submit" class="btn btn-sm btn-primary">새 여행 만들기 & 전환</button>
         </form>
 
         <hr class="setup-divider">
 
-        <h2>구글 시트 실시간 연결</h2>
+        <h2>실시간 백엔드 연결</h2>
         <p class="setup-desc">
-          구글 시트를 한 번만 연결하면 <strong>로그인 없이 링크 하나로</strong> 가족이 동시에 일정·장소·체크리스트를 편집할 수 있어요.
+          별도 로그인 없이 링크 하나로 가족이 동시에 일정·장소·체크리스트를 실시간 편집합니다.
         </p>
 
-        ${mode === 'remote' && isDefaultSheet ? `
-          <div class="highlight-box highlight-success">
+        ${mode === 'remote' && isFirebase && isDefaultSheet ? `
+          <div class="highlight-box highlight-success" data-testid="backend-status-box">
+            <strong>Firebase 실시간 연결됨</strong> — 별도 설정 없이 기본 주소만으로 모든 가족이 0.2초 실시간 공유·편집 중입니다.
+          </div>
+        ` : mode === 'remote' && isFirebase ? `
+          <div class="highlight-box highlight-info" data-testid="backend-status-box">
+            <strong>Firebase 실시간 연결됨${tripId ? ` · 분리 여행 (${escapeHtml(tripId)})` : ' (커스텀 DB)'}</strong> — 다른 가족에게는 아래 공유 링크를 전달하세요.
+          </div>
+        ` : mode === 'remote' && isDefaultSheet ? `
+          <div class="highlight-box highlight-success" data-testid="backend-status-box">
             <strong>기본 공유 시트에 자동 연결됨</strong> — 별도 설정 없이 기본 주소만으로 모든 가족이 실시간 공유·편집 중입니다.
           </div>
         ` : mode === 'remote' ? `
-          <div class="highlight-box highlight-info">
+          <div class="highlight-box highlight-info" data-testid="backend-status-box">
             <strong>${tripId ? `분리 여행(${escapeHtml(tripId)}) 연결됨` : '커스텀 구글 시트에 연결됨'}</strong> — 다른 가족에게는 아래 공유 링크를 전달하세요.
           </div>
         ` : ''}
@@ -967,14 +987,14 @@ function renderSetupTab(state, { codeGsText, codeGsLoaded }) {
         <form data-form="connect-sheet">
           <div class="form-group">
             <label class="form-label" for="setup-api-url">
-              Apps Script 웹 앱 URL <span class="req">*</span>
+              백엔드 URL <span class="opt">Firebase RTDB 또는 Google Apps Script</span>
             </label>
             <input
               id="setup-api-url"
               name="apiUrl"
               type="url"
               class="form-input"
-              placeholder="https://script.google.com/macros/s/.../exec"
+              placeholder="https://...firebasedatabase.app 또는 https://script.google.com/macros/s/.../exec"
               value="${escapeHtml(apiUrl)}"
               required
             >
@@ -998,7 +1018,7 @@ function renderSetupTab(state, { codeGsText, codeGsLoaded }) {
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="submit" class="btn btn-primary">연결 테스트 & 저장</button>
             ${effectiveDefault && (!isDefaultSheet || mode !== 'remote') ? `
-              <button type="button" class="btn btn-accent" data-action="restore-default-sheet">기본 공유 시트로 복원</button>
+              <button type="button" class="btn btn-accent" data-action="restore-default-sheet">${isDefaultFirebase ? '기본 Firebase로 복원' : '기본 공유 시트로 복원'}</button>
             ` : ''}
             ${mode === 'remote' ? `
               <button type="button" class="btn btn-secondary" data-action="disconnect-sheet">체험 모드로 전환</button>
@@ -1013,10 +1033,10 @@ function renderSetupTab(state, { codeGsText, codeGsLoaded }) {
         <h2>가족 공유 링크</h2>
         <p class="setup-desc">
           ${mode === 'remote' && isDefaultSheet
-            ? '기본 공유 시트가 연결되어 있어 짧은 주소만 공유하면 모든 가족이 로그인 없이 바로 함께 편집할 수 있어요.'
+            ? '기본 실시간 백엔드가 연결되어 있어 짧은 주소만 공유하면 모든 가족이 로그인 없이 바로 함께 편집할 수 있어요.'
             : mode === 'remote'
-              ? '이 링크를 공유하면 다른 가족은 설정이나 로그인 없이 바로 함께 편집할 수 있어요.'
-              : '먼저 위에서 구글 시트 웹 앱 URL을 연결하면 자동 연결 공유 링크가 생성됩니다.'}
+              ? '이 링크를 공유하면 다른 가족은 설정이나 로그인 없이 바로 이 여행에 입장해 함께 편집할 수 있어요.'
+              : '먼저 위에서 Firebase 또는 구글 시트 URL을 연결하면 자동 연결 공유 링크가 생성됩니다.'}
           ${pinProtected ? '<br>보안상 링크에는 PIN이 포함되지 않으며, 접속 시 PIN만 한 번 입력합니다.' : ''}
         </p>
 
@@ -1035,7 +1055,7 @@ function renderSetupTab(state, { codeGsText, codeGsLoaded }) {
 
         ${mode === 'remote' ? `
           <hr class="setup-divider">
-          <h2>시트 PIN 보호 설정 <span class="setup-heading-opt">(선택 사항)</span></h2>
+          <h2>여행 PIN 보호 설정 <span class="setup-heading-opt">(선택 사항)</span></h2>
           <p class="setup-desc">
             현재 상태: <strong>${pinProtected ? 'PIN 보호 켜짐' : '꺼짐 (링크 클릭 즉시 입장)'}</strong>
           </p>
@@ -1046,27 +1066,38 @@ function renderSetupTab(state, { codeGsText, codeGsLoaded }) {
         ` : ''}
       </section>
 
-      <section class="setup-card">
-        <h2>구글 시트 백엔드 만들기</h2>
-        <ol class="step-list">
-          <li><strong>구글 시트 새로 만들기:</strong> Google Drive에서 새 스프레드시트를 만듭니다. (탭/헤더는 자동 생성됩니다.)</li>
-          <li><strong>Apps Script 붙여넣기:</strong> 상단 메뉴 <code>확장 프로그램 &gt; Apps Script</code>를 열고, 기본 코드를 모두 지운 뒤 아래 <strong>Code.gs</strong> 전체를 붙여넣고 저장합니다.</li>
-          <li><strong>웹 앱으로 배포하기:</strong> 우측 상단 <code>배포 &gt; 새 배포</code> → 유형 <strong>웹 앱</strong> 선택 → URL(<code>.../exec</code>)을 복사해 왼쪽 칸에 붙여넣으세요.</li>
-        </ol>
+      <section class="setup-card setup-card-collapsible">
+        <details class="setup-accordion" data-setup-accordion="apps-script">
+          <summary class="setup-accordion-summary">
+            <div>
+              <div class="setup-accordion-title">구글 시트로 직접 연동하기 (선택)</div>
+              <div class="setup-accordion-sub">Firebase 대신 개인 Google Sheets 백엔드를 쓰고 싶을 때</div>
+            </div>
+            <span class="setup-accordion-chevron" aria-hidden="true">›</span>
+          </summary>
 
-        <div class="highlight-box">
-          <strong>무로그인 공유 핵심 설정:</strong><br>
-          · <strong>다음 사용자 권한으로 실행:</strong> <code>나 (본인 계정)</code><br>
-          · <strong>액세스 권한이 있는 사용자:</strong> 반드시 <code>모든 사용자 (Anyone)</code> 선택
-        </div>
+          <div class="setup-accordion-body">
+            <ol class="step-list">
+              <li><strong>구글 시트 새로 만들기:</strong> Google Drive에서 새 스프레드시트를 만듭니다. (탭/헤더는 자동 생성됩니다.)</li>
+              <li><strong>Apps Script 붙여넣기:</strong> 상단 메뉴 <code>확장 프로그램 &gt; Apps Script</code>를 열고, 기본 코드를 모두 지운 뒤 아래 <strong>Code.gs</strong> 전체를 붙여넣고 저장합니다.</li>
+              <li><strong>웹 앱으로 배포하기:</strong> 우측 상단 <code>배포 &gt; 새 배포</code> → 유형 <strong>웹 앱</strong> 선택 → URL(<code>.../exec</code>)을 복사해 위 백엔드 URL 칸에 붙여넣으세요.</li>
+            </ol>
 
-        <div class="code-viewer-head">
-          <strong>apps-script/Code.gs</strong>
-          <button type="button" class="btn btn-sm btn-primary" data-action="copy-code-gs">
-            Code.gs 전체 복사
-          </button>
-        </div>
-        <pre class="code-pre" id="code-gs-preview">${escapeHtml(codeGsLoaded ? codeGsText : 'Code.gs 불러오는 중...')}</pre>
+            <div class="highlight-box">
+              <strong>무로그인 공유 핵심 설정:</strong><br>
+              · <strong>다음 사용자 권한으로 실행:</strong> <code>나 (본인 계정)</code><br>
+              · <strong>액세스 권한이 있는 사용자:</strong> 반드시 <code>모든 사용자 (Anyone)</code> 선택
+            </div>
+
+            <div class="code-viewer-head">
+              <strong>apps-script/Code.gs</strong>
+              <button type="button" class="btn btn-sm btn-primary" data-action="copy-code-gs">
+                Code.gs 전체 복사
+              </button>
+            </div>
+            <pre class="code-pre" id="code-gs-preview">${escapeHtml(codeGsLoaded ? codeGsText : 'Code.gs 불러오는 중...')}</pre>
+          </div>
+        </details>
       </section>
     </div>
   `;
@@ -1555,7 +1586,7 @@ export function renderConflictModal({ entity, latestItem, myDraft }) {
         <p class="setup-desc">같은 항목을 동시에 편집해서 덮어쓰기를 방지했어요. 어떤 내용으로 반영할까요?</p>
 
         <div class="conflict-diff">
-          <strong>시트의 최신 내용 (${escapeHtml(editor)}님 저장)</strong>
+          <strong>최신 저장 내용 (${escapeHtml(editor)}님 저장)</strong>
           <div>${escapeHtml(latestLabel)}</div>
         </div>
         <div class="conflict-diff">

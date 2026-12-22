@@ -1,13 +1,15 @@
 /**
- * 중앙 상태 스토어 + 5초 실시간 폴링 + 0ms 낙관적 UI(Optimistic Updates) + Stale Poll 역전 차단 + 충돌 처리
+ * 중앙 상태 스토어 + Firebase 0.2초 SSE 실시간 푸시 / Apps Script 5초 폴링 + 0ms 낙관적 UI + 충돌 처리
  */
 
-import { AppsScriptClient, LocalDemoClient } from './api.js?v=13';
+import { FirebaseRealtimeClient, AppsScriptClient, LocalDemoClient } from './api.js?v=15';
 import {
   APP_NAME,
   DEFAULT_USER_NAME,
   DEFAULT_API_URL,
+  LEGACY_DEFAULT_APPS_SCRIPT_URL,
   DEFAULT_TRIP_DAYS,
+  isFirebaseUrl,
   clampTripDays,
   parseMetaNoticeAndDays,
   encodeMetaNoticeWithDays,
@@ -15,16 +17,22 @@ import {
   encodeScheduleMemoWithDay,
   normalizeTime,
   normalizeDate
-} from './constants.js?v=13';
+} from './constants.js?v=15';
 import {
   STORAGE_KEYS,
   parseShareHashParams,
-  isValidAppsScriptUrl,
+  isValidBackendUrl,
   extractFirstUrl,
   normalizeTripId
-} from './share.js?v=13';
+} from './share.js?v=15';
 
 export const POLL_INTERVAL_MS = 5000;
+export const FIREBASE_FALLBACK_POLL_MS = 15000;
+export const PRESENCE_HEARTBEAT_MS = 20000;
+
+function normalizeUrlForCompare(url) {
+  return String(url || '').trim().replace(/\/+$/, '');
+}
 
 /**
  * Apple 스타일 뒤로가기 상태 전이 (종료 확인 팝업 없음)
@@ -69,21 +77,39 @@ function shallowArrayEqual(a, b) {
 }
 
 export class TripStore {
-  constructor({ storage, fetchImpl, defaultApiUrl = DEFAULT_API_URL } = {}) {
+  constructor({ storage, sessionStorage, fetchImpl, eventSourceImpl, defaultApiUrl = DEFAULT_API_URL } = {}) {
     this.storage = storage || (typeof localStorage !== 'undefined' ? localStorage : createMemoryStorage());
+    this.sessionStorage = sessionStorage;
     this.fetchImpl = fetchImpl;
+    this.eventSourceImpl = eventSourceImpl;
     this.demoClient = new LocalDemoClient(this.storage);
     this.remoteClient = null;
     this.listeners = new Set();
     this.pollTimer = null;
+    this.fallbackPollTimer = null;
+    this.presenceTimer = null;
+    this.realtimeUnsub = null;
+    this._missedRealtimeDuringWrite = false;
+    this._deferredRealtimeTimer = null;
     this.pollInFlight = false;
     this.pendingWrites = 0;
     this.writeSeq = 0;
 
-    const storedUrl = this.storage.getItem(STORAGE_KEYS.API_URL) || '';
-    const fallbackUrl = isValidAppsScriptUrl(defaultApiUrl) ? defaultApiUrl.trim() : '';
+    let storedUrl = this.storage.getItem(STORAGE_KEYS.API_URL) || '';
+    const fallbackUrl = isValidBackendUrl(defaultApiUrl) ? normalizeUrlForCompare(defaultApiUrl) : '';
     this.defaultApiUrl = fallbackUrl;
-    const savedUrl = storedUrl || fallbackUrl;
+
+    // 기존 기본 구글 시트 URL이 저장되어 있던 사용자는 신규 기본 Firebase RTDB로 무중단 자동 전환
+    if (
+      isFirebaseUrl(fallbackUrl) &&
+      storedUrl &&
+      normalizeUrlForCompare(storedUrl) === normalizeUrlForCompare(LEGACY_DEFAULT_APPS_SCRIPT_URL)
+    ) {
+      storedUrl = '';
+      this.storage.removeItem(STORAGE_KEYS.API_URL);
+    }
+
+    const savedUrl = storedUrl ? normalizeUrlForCompare(storedUrl) : fallbackUrl;
     const savedTripId = normalizeTripId(this.storage.getItem(STORAGE_KEYS.TRIP_ID) || '');
     const savedName = this.storage.getItem(STORAGE_KEYS.USER_NAME) || '';
     const userPicked = this.storage.getItem(STORAGE_KEYS.USER_PICKED) === '1';
@@ -94,11 +120,13 @@ export class TripStore {
 
     this.state = {
       mode: savedUrl ? 'remote' : 'demo',
+      backendType: savedUrl ? (isFirebaseUrl(savedUrl) ? 'firebase' : 'apps_script') : 'demo',
+      realtimeStatus: 'disconnected',
       apiUrl: savedUrl,
       tripId: savedTripId,
       savedTrips,
       defaultApiUrl: fallbackUrl,
-      isDefaultSheet: Boolean(savedUrl && fallbackUrl && savedUrl === fallbackUrl && !savedTripId),
+      isDefaultSheet: Boolean(savedUrl && fallbackUrl && normalizeUrlForCompare(savedUrl) === fallbackUrl && !savedTripId),
       pin: savedPin,
       pinProtected: false,
       pinRequired: false,
@@ -130,11 +158,38 @@ export class TripStore {
     };
 
     if (savedUrl) {
-      this.remoteClient = new AppsScriptClient({ apiUrl: savedUrl, tripId: savedTripId, fetchImpl: this.fetchImpl });
+      this.remoteClient = this._createRemoteClient(savedUrl, savedTripId);
     }
   }
 
+  _createRemoteClient(apiUrl, tripId = '', opts = {}) {
+    const cleanUrl = normalizeUrlForCompare(apiUrl);
+    if (isFirebaseUrl(cleanUrl)) {
+      return new FirebaseRealtimeClient({
+        apiUrl: cleanUrl,
+        tripId,
+        fetchImpl: this.fetchImpl,
+        eventSourceImpl: this.eventSourceImpl,
+        sessionStorageImpl: this.sessionStorage,
+        ...opts
+      });
+    }
+    return new AppsScriptClient({
+      apiUrl: cleanUrl,
+      tripId,
+      fetchImpl: this.fetchImpl,
+      ...opts
+    });
+  }
+
+  isFirebaseBackend() {
+    return this.state.mode === 'remote' && this.remoteClient instanceof FirebaseRealtimeClient;
+  }
+
   _loadSavedTrips(defaultApiUrl, activeApiUrl, activeTripId) {
+    const normDefault = normalizeUrlForCompare(defaultApiUrl);
+    const normActive = normalizeUrlForCompare(activeApiUrl);
+    const normLegacy = normalizeUrlForCompare(LEGACY_DEFAULT_APPS_SCRIPT_URL);
     let list = [];
     try {
       const raw = this.storage.getItem(STORAGE_KEYS.SAVED_TRIPS);
@@ -142,41 +197,48 @@ export class TripStore {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
           list = parsed
-            .filter((t) => t && typeof t === 'object' && isValidAppsScriptUrl(t.apiUrl))
-            .map((t) => ({
-              id: String(t.id || generateClientId('trip')),
-              label: String(t.label || '저장된 여행').trim().slice(0, 40),
-              apiUrl: String(t.apiUrl).trim(),
-              tripId: normalizeTripId(t.tripId || ''),
-              isDefault: Boolean(defaultApiUrl && String(t.apiUrl).trim() === defaultApiUrl && !normalizeTripId(t.tripId || ''))
-            }));
+            .filter((t) => t && typeof t === 'object' && isValidBackendUrl(t.apiUrl))
+            .map((t) => {
+              let cleanApi = normalizeUrlForCompare(t.apiUrl);
+              const cleanTrip = normalizeTripId(t.tripId || '');
+              if (isFirebaseUrl(normDefault) && t.id === 'trip_default' && cleanApi === normLegacy && !cleanTrip) {
+                cleanApi = normDefault;
+              }
+              return {
+                id: String(t.id || generateClientId('trip')),
+                label: String(t.label || '저장된 여행').trim().slice(0, 40),
+                apiUrl: cleanApi,
+                tripId: cleanTrip,
+                isDefault: Boolean(normDefault && cleanApi === normDefault && !cleanTrip)
+              };
+            });
         }
       }
     } catch {
       list = [];
     }
 
-    if (defaultApiUrl && !list.some((t) => t.apiUrl === defaultApiUrl && !t.tripId)) {
+    if (normDefault && !list.some((t) => normalizeUrlForCompare(t.apiUrl) === normDefault && !t.tripId)) {
       list.unshift({
         id: 'trip_default',
         label: '기본 공유 여행',
-        apiUrl: defaultApiUrl,
+        apiUrl: normDefault,
         tripId: '',
         isDefault: true
       });
     }
 
     if (
-      activeApiUrl &&
-      isValidAppsScriptUrl(activeApiUrl) &&
-      !list.some((t) => t.apiUrl === activeApiUrl && t.tripId === activeTripId)
+      normActive &&
+      isValidBackendUrl(normActive) &&
+      !list.some((t) => normalizeUrlForCompare(t.apiUrl) === normActive && t.tripId === activeTripId)
     ) {
       list.push({
         id: generateClientId('trip'),
         label: activeTripId ? `분리 여행 (${activeTripId})` : '연결된 여행',
-        apiUrl: activeApiUrl,
+        apiUrl: normActive,
         tripId: activeTripId,
-        isDefault: Boolean(defaultApiUrl && activeApiUrl === defaultApiUrl && !activeTripId)
+        isDefault: Boolean(normDefault && normActive === normDefault && !activeTripId)
       });
     }
 
@@ -192,15 +254,15 @@ export class TripStore {
   }
 
   _upsertSavedTripEntry({ label, apiUrl, tripId = '' }) {
-    const cleanApi = String(apiUrl || '').trim();
+    const cleanApi = normalizeUrlForCompare(apiUrl);
     const cleanTrip = normalizeTripId(tripId);
-    if (!isValidAppsScriptUrl(cleanApi)) return;
+    if (!isValidBackendUrl(cleanApi)) return;
     const list = [...(this.state.savedTrips || [])];
-    const idx = list.findIndex((t) => t.apiUrl === cleanApi && t.tripId === cleanTrip);
+    const idx = list.findIndex((t) => normalizeUrlForCompare(t.apiUrl) === cleanApi && t.tripId === cleanTrip);
     const isDef = Boolean(this.defaultApiUrl && cleanApi === this.defaultApiUrl && !cleanTrip);
     const cleanLabel = String(label || '').trim().slice(0, 40) || (isDef ? '기본 공유 여행' : (cleanTrip ? `분리 여행 (${cleanTrip})` : '새 여행'));
     if (idx >= 0) {
-      list[idx] = { ...list[idx], label: label ? cleanLabel : list[idx].label, isDefault: isDef };
+      list[idx] = { ...list[idx], apiUrl: cleanApi, label: label ? cleanLabel : list[idx].label, isDefault: isDef };
     } else {
       list.push({
         id: isDef ? 'trip_default' : generateClientId('trip'),
@@ -249,7 +311,11 @@ export class TripStore {
     }
     this.storage.setItem(STORAGE_KEYS.USER_NAME, clean);
     this.emit();
-    if (this.state.mode === 'remote') {
+    if (this.isFirebaseBackend()) {
+      if (!this.state.pinRequired) {
+        this.remoteClient.heartbeatPresence({ user: clean });
+      }
+    } else if (this.state.mode === 'remote') {
       this.syncNow({ forceFull: false });
     }
   }
@@ -273,19 +339,26 @@ export class TripStore {
   }
 
   /**
-   * URL 해시(#api=...&trip=...)에 공유 시트 또는 여행 분리 ID가 들어있으면 자동 연결 (무로그인)
+   * URL 해시(#api=...&trip=...)에 공유 백엔드 또는 여행 분리 ID가 들어있으면 자동 연결 (무로그인)
    */
   applyShareHash(hashString) {
     const { apiUrl: sharedApi, tripId: sharedTripId } = parseShareHashParams(hashString);
     if (!sharedApi && !sharedTripId) return false;
-    const targetApi = sharedApi || this.state.apiUrl || this.defaultApiUrl;
+    const targetApi = normalizeUrlForCompare(sharedApi || this.state.apiUrl || this.defaultApiUrl);
     const targetTripId = sharedTripId || '';
     if (!targetApi) return false;
 
-    if (targetApi !== this.state.apiUrl || targetTripId !== this.state.tripId || this.state.mode !== 'remote') {
+    if (
+      targetApi !== normalizeUrlForCompare(this.state.apiUrl) ||
+      targetTripId !== this.state.tripId ||
+      this.state.mode !== 'remote'
+    ) {
+      this.clearPresence();
+      this.stopPolling();
       this.state.apiUrl = targetApi;
       this.state.tripId = targetTripId;
       this.state.mode = 'remote';
+      this.state.backendType = isFirebaseUrl(targetApi) ? 'firebase' : 'apps_script';
       this.state.isDefaultSheet = Boolean(this.defaultApiUrl && targetApi === this.defaultApiUrl && !targetTripId);
       this.state.rev = null;
       this.state.pinRequired = false;
@@ -294,7 +367,7 @@ export class TripStore {
       if (targetTripId) this.storage.setItem(STORAGE_KEYS.TRIP_ID, targetTripId);
       else this.storage.removeItem(STORAGE_KEYS.TRIP_ID);
       this.demoClient.setTripId(targetTripId);
-      this.remoteClient = new AppsScriptClient({ apiUrl: targetApi, tripId: targetTripId, fetchImpl: this.fetchImpl });
+      this.remoteClient = this._createRemoteClient(targetApi, targetTripId);
       this._upsertSavedTripEntry({ apiUrl: targetApi, tripId: targetTripId });
       this.emit();
     }
@@ -308,10 +381,10 @@ export class TripStore {
   }
 
   async connectRemote(apiUrl, pin = '', { tripId = '', label = '' } = {}) {
-    const cleanUrl = String(apiUrl || '').trim();
+    const cleanUrl = normalizeUrlForCompare(apiUrl);
     const cleanPin = String(pin || '').trim();
     const cleanTripId = normalizeTripId(tripId);
-    const testClient = new AppsScriptClient({ apiUrl: cleanUrl, tripId: cleanTripId, fetchImpl: this.fetchImpl, maxRetries: 2 });
+    const testClient = this._createRemoteClient(cleanUrl, cleanTripId, { maxRetries: 2 });
 
     this.state.syncStatus = 'syncing';
     this.state.errorMessage = '';
@@ -325,10 +398,13 @@ export class TripStore {
       });
 
       if (!res || !res.ok) {
-        if (res && res.pinRequired) {
+        if (res && (res.pinRequired || res.error === 'PIN_REQUIRED')) {
+          this.clearPresence();
+          this.stopPolling();
           this.state.apiUrl = cleanUrl;
           this.state.tripId = cleanTripId;
           this.state.mode = 'remote';
+          this.state.backendType = isFirebaseUrl(cleanUrl) ? 'firebase' : 'apps_script';
           this.remoteClient = testClient;
           this.storage.setItem(STORAGE_KEYS.API_URL, cleanUrl);
           if (cleanTripId) this.storage.setItem(STORAGE_KEYS.TRIP_ID, cleanTripId);
@@ -340,17 +416,20 @@ export class TripStore {
           this.emit();
           return { ok: false, pinRequired: true, message: this.state.pinError };
         }
-        const msg = (res && res.message) || '연결에 실패했습니다. URL과 배포 권한(모든 사용자)을 확인해 주세요.';
+        const msg = (res && res.message) || '연결에 실패했습니다. URL과 접근 권한을 확인해 주세요.';
         this.state.syncStatus = this.state.mode === 'remote' ? 'error' : 'demo';
         this.state.errorMessage = msg;
         this.emit();
         return { ok: false, message: msg };
       }
 
+      this.clearPresence();
+      this.stopPolling();
       this.remoteClient = testClient;
       this.state.apiUrl = cleanUrl;
       this.state.tripId = cleanTripId;
       this.state.mode = 'remote';
+      this.state.backendType = isFirebaseUrl(cleanUrl) ? 'firebase' : 'apps_script';
       this.state.isDefaultSheet = Boolean(this.defaultApiUrl && cleanUrl === this.defaultApiUrl && !cleanTripId);
       this.state.pin = cleanPin;
       this.state.pinRequired = false;
@@ -379,7 +458,7 @@ export class TripStore {
       this.startPolling();
       return { ok: true };
     } catch (err) {
-      const msg = err?.message || '시트에 연결할 수 없습니다.';
+      const msg = err?.message || '서버에 연결할 수 없습니다.';
       this.state.syncStatus = this.state.mode === 'remote' ? 'offline' : 'demo';
       this.state.errorMessage = msg;
       this.emit();
@@ -388,10 +467,10 @@ export class TripStore {
   }
 
   async addAndSwitchTripWorkspace({ label, apiUrl, tripId = '', pin = '' }) {
-    const cleanUrl = String(apiUrl || '').trim() || this.defaultApiUrl;
+    const cleanUrl = normalizeUrlForCompare(apiUrl || this.defaultApiUrl);
     const cleanTripId = normalizeTripId(tripId);
-    if (!isValidAppsScriptUrl(cleanUrl)) {
-      return { ok: false, message: '올바른 Apps Script 웹 앱 URL을 입력해 주세요.' };
+    if (!isValidBackendUrl(cleanUrl)) {
+      return { ok: false, message: '올바른 백엔드 URL을 입력해 주세요.' };
     }
     return this.connectRemote(cleanUrl, pin, { tripId: cleanTripId, label });
   }
@@ -415,11 +494,14 @@ export class TripStore {
   }
 
   disconnectToDemo() {
+    this.clearPresence();
     this.stopPolling();
     this.remoteClient = null;
     this.pendingWrites = 0;
     this.writeSeq += 1;
     this.state.mode = 'demo';
+    this.state.backendType = 'demo';
+    this.state.realtimeStatus = 'disconnected';
     this.state.apiUrl = '';
     this.state.tripId = '';
     this.state.isDefaultSheet = false;
@@ -439,7 +521,7 @@ export class TripStore {
 
   restoreDefaultSheet() {
     if (!this.defaultApiUrl) {
-      return Promise.resolve({ ok: false, message: '기본 공유 시트 주소가 설정되어 있지 않습니다.' });
+      return Promise.resolve({ ok: false, message: '기본 공유 백엔드 주소가 설정되어 있지 않습니다.' });
     }
     return this.connectRemote(this.defaultApiUrl, '', { tripId: '' });
   }
@@ -452,9 +534,22 @@ export class TripStore {
     return res;
   }
 
+  clearPresence() {
+    if (this.isFirebaseBackend()) {
+      this.remoteClient.clearPresence();
+    }
+  }
+
   startPolling() {
     this.stopPolling();
-    if (this.state.mode !== 'remote') return;
+    if (this.state.mode !== 'remote' || !this.remoteClient) return;
+
+    if (this.isFirebaseBackend()) {
+      this._startFirebaseRealtime();
+      this._startPresenceHeartbeat();
+      return;
+    }
+
     this.pollTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
         return;
@@ -469,10 +564,194 @@ export class TripStore {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    if (this.fallbackPollTimer) {
+      clearInterval(this.fallbackPollTimer);
+      this.fallbackPollTimer = null;
+    }
+    if (this.presenceTimer) {
+      clearInterval(this.presenceTimer);
+      this.presenceTimer = null;
+    }
+    if (this._deferredRealtimeTimer) {
+      clearTimeout(this._deferredRealtimeTimer);
+      this._deferredRealtimeTimer = null;
+    }
+    if (this.realtimeUnsub) {
+      try {
+        this.realtimeUnsub();
+      } catch {
+        // ignore
+      }
+      this.realtimeUnsub = null;
+    }
+    this._missedRealtimeDuringWrite = false;
+    this.state.realtimeStatus = 'disconnected';
+  }
+
+  _startFirebaseRealtime() {
+    if (!this.isFirebaseBackend()) return;
+    if (this.realtimeUnsub) {
+      try {
+        this.realtimeUnsub();
+      } catch {
+        // ignore
+      }
+      this.realtimeUnsub = null;
+    }
+    this.realtimeUnsub = this.remoteClient.subscribeRealtime(
+      (res) => this._handleRealtimeSnapshot(res),
+      (status) => this._handleRealtimeStatus(status),
+      { getPin: () => this.state.pin }
+    );
+  }
+
+  _handleRealtimeStatus(status) {
+    this.state.realtimeStatus = status;
+    if (status === 'connected') {
+      if (this.fallbackPollTimer) {
+        clearInterval(this.fallbackPollTimer);
+        this.fallbackPollTimer = null;
+      }
+      if (this.pendingWrites === 0 && !this.state.pinRequired && this.state.syncStatus !== 'synced') {
+        this.state.syncStatus = 'synced';
+        this.state.errorMessage = '';
+        this.emit();
+      }
+      return;
+    }
+
+    if ((status === 'reconnecting' || status === 'unsupported') && !this.fallbackPollTimer) {
+      this.fallbackPollTimer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+          return;
+        }
+        if (this.state.pinRequired || this.pendingWrites > 0) return;
+        this.syncNow({ forceFull: true, silent: true });
+      }, FIREBASE_FALLBACK_POLL_MS);
+    }
+  }
+
+  _handleRealtimeSnapshot(res) {
+    if (!res) return;
+
+    // 진행 중인 로컬 낙관적 쓰기가 있으면 SSE 스냅샷이 화면을 덮어쓰지 않도록 보호
+    if (this.pendingWrites > 0) {
+      this._missedRealtimeDuringWrite = true;
+      return;
+    }
+
+    this._missedRealtimeDuringWrite = false;
+    if (this._deferredRealtimeTimer) {
+      clearTimeout(this._deferredRealtimeTimer);
+      this._deferredRealtimeTimer = null;
+    }
+
+    if (!res.ok) {
+      if (res.pinRequired || res.error === 'PIN_REQUIRED') {
+        const changed = !this.state.pinRequired || !this.state.pinProtected;
+        this.state.pinRequired = true;
+        this.state.pinProtected = true;
+        this.state.pinError = res.message || '가족 비밀번호(PIN)가 필요합니다.';
+        this.state.syncStatus = 'error';
+        if (changed) this.emit();
+      }
+      return;
+    }
+
+    const nextData = normalizeData(res.data);
+    const nextActiveUsers = Array.isArray(res.activeUsers) ? res.activeUsers : this.state.activeUsers;
+    const nextPinProtected = Boolean(res.pinProtected);
+
+    const dataChanged = JSON.stringify(this.state.data) !== JSON.stringify(nextData);
+    const usersChanged = !shallowArrayEqual(this.state.activeUsers, nextActiveUsers);
+    const statusChanged =
+      this.state.syncStatus !== 'synced' ||
+      this.state.pinProtected !== nextPinProtected ||
+      this.state.pinRequired !== false ||
+      Boolean(this.state.errorMessage);
+
+    this.state.pinRequired = false;
+    this.state.pinError = '';
+    this.state.pinProtected = nextPinProtected;
+    if (typeof res.rev === 'number') {
+      this.state.rev = typeof this.state.rev === 'number' ? Math.max(this.state.rev, res.rev) : res.rev;
+    }
+    this.state.activeUsers = nextActiveUsers;
+    if (dataChanged) {
+      this.state.data = nextData;
+      if (this.state.mode === 'remote' && this.state.apiUrl && nextData.meta?.title) {
+        this._upsertSavedTripEntry({
+          label: nextData.meta.title,
+          apiUrl: this.state.apiUrl,
+          tripId: this.state.tripId
+        });
+      }
+    }
+    this.state.syncStatus = 'synced';
+    this.state.lastSyncedAt = new Date();
+    this.state.errorMessage = '';
+
+    // 단순 presence lastSeen 갱신 등 화면 변화가 없을 때는 불필요한 DOM 리렌더 생략
+    if (dataChanged || usersChanged || statusChanged) {
+      this.emit();
+    }
+  }
+
+  _startPresenceHeartbeat() {
+    if (this.presenceTimer) {
+      clearInterval(this.presenceTimer);
+      this.presenceTimer = null;
+    }
+    if (!this.isFirebaseBackend()) return;
+
+    const beat = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
+      if (this.state.pinRequired || !this.isFirebaseBackend()) return;
+      this.remoteClient.heartbeatPresence({ user: this.state.userName });
+      // 45초 지난 접속자 로컬 자동 정리
+      const mirrorRes = this.remoteClient.getLatestMirrorResponse({ pin: this.state.pin });
+      if (mirrorRes && mirrorRes.ok && Array.isArray(mirrorRes.activeUsers)) {
+        if (!shallowArrayEqual(this.state.activeUsers, mirrorRes.activeUsers)) {
+          this.state.activeUsers = mirrorRes.activeUsers;
+          this.emit();
+        }
+      }
+    };
+
+    beat();
+    this.presenceTimer = setInterval(beat, PRESENCE_HEARTBEAT_MS);
+  }
+
+  handleVisibilityResume() {
+    if (this.state.mode !== 'remote' || this.state.pinRequired) return;
+    if (this.isFirebaseBackend()) {
+      this.remoteClient.heartbeatPresence({ user: this.state.userName });
+      if (this.state.realtimeStatus !== 'connected') {
+        this._startFirebaseRealtime();
+      }
+      this.syncNow({ forceFull: true, silent: true });
+    } else {
+      this.syncNow({ forceFull: false, silent: true });
+    }
+  }
+
+  handleOnline() {
+    if (this.state.mode !== 'remote') return;
+    if (this.isFirebaseBackend()) {
+      if (!this.state.pinRequired) {
+        this._startFirebaseRealtime();
+        this.remoteClient.heartbeatPresence({ user: this.state.userName });
+      }
+      this.syncNow({ forceFull: true, silent: true });
+    } else {
+      this.syncNow({ forceFull: false });
+    }
   }
 
   _resetPollTimerIfActive() {
-    if (this.state.mode === 'remote' && this.pollTimer) {
+    if (this.state.mode === 'remote' && this.pollTimer && !this.isFirebaseBackend()) {
       this.startPolling();
     }
   }
@@ -504,7 +783,7 @@ export class TripStore {
       }
 
       if (!res || !res.ok) {
-        if (res && res.pinRequired) {
+        if (res && (res.pinRequired || res.error === 'PIN_REQUIRED')) {
           this.state.pinRequired = true;
           this.state.pinProtected = true;
           this.state.pinError = res.message || '가족 비밀번호(PIN)가 필요합니다.';
@@ -614,6 +893,15 @@ export class TripStore {
         this.state.errorMessage = '';
         this._resetPollTimerIfActive();
         this.emit();
+        if (this.pendingWrites === 0 && this._missedRealtimeDuringWrite && this.isFirebaseBackend()) {
+          clearTimeout(this._deferredRealtimeTimer);
+          this._deferredRealtimeTimer = setTimeout(() => {
+            if (this.pendingWrites === 0 && this._missedRealtimeDuringWrite && this.isFirebaseBackend()) {
+              const latest = this.remoteClient.getLatestMirrorResponse({ pin: this.state.pin });
+              if (latest) this._handleRealtimeSnapshot(latest);
+            }
+          }, 250);
+        }
         return res;
       }
 
@@ -664,12 +952,14 @@ export class TripStore {
       meta && meta.days !== undefined ? meta.days : (prevMeta.days ?? DEFAULT_TRIP_DAYS)
     );
     const visibleNotice = meta && meta.notice !== undefined ? meta.notice : (prevMeta.notice || '');
-    const wireNotice = encodeMetaNoticeWithDays(visibleNotice, nextDays);
+    const wireNotice = this.isFirebaseBackend()
+      ? visibleNotice
+      : encodeMetaNoticeWithDays(visibleNotice, nextDays);
 
     const wireMeta = {
       ...meta,
-      days: nextDays,
-      notice: wireNotice
+      ...(meta && (meta.days !== undefined || !pinChanged) ? { days: nextDays } : {}),
+      ...(meta && (meta.notice !== undefined || !pinChanged) ? { notice: wireNotice } : {})
     };
 
     const optimisticMeta = normalizeMeta({
@@ -727,7 +1017,9 @@ export class TripStore {
       1
     );
     const visibleMemo = item.memo !== undefined ? item.memo : (existing?.memo || '');
-    const wireMemo = encodeScheduleMemoWithDay(visibleMemo, resolvedDay);
+    const wireMemo = this.isFirebaseBackend()
+      ? visibleMemo
+      : encodeScheduleMemoWithDay(visibleMemo, resolvedDay);
 
     const optimisticItem = normalizeScheduleItem({
       day: 1,
@@ -931,7 +1223,9 @@ export class TripStore {
     const tempId = generateClientId('sch');
     const resolvedDay = clampTripDays(day || 1, 1);
     const rawMemo = memo !== undefined ? memo : (rest?.memo || '');
-    const wireMemo = encodeScheduleMemoWithDay(rawMemo, resolvedDay);
+    const wireMemo = this.isFirebaseBackend()
+      ? rawMemo
+      : encodeScheduleMemoWithDay(rawMemo, resolvedDay);
 
     if (rest) {
       const optimisticSchedule = normalizeScheduleItem({

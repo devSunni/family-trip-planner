@@ -1,7 +1,8 @@
 /**
  * 백엔드 통신 계층:
- * 1) AppsScriptClient — Google Apps Script 웹 앱과 CORS-safe 통신 (POST text/plain, 3회 자동 재시도)
- * 2) LocalDemoClient — 시트 미연결 시 로컬 체험 모드 (localStorage 기반, 동일한 API 계약)
+ * 1) FirebaseRealtimeClient — Firebase Realtime Database REST + 0.2초 SSE 실시간 푸시 + 항목별 원자적 쓰기
+ * 2) AppsScriptClient — Google Apps Script 웹 앱과 CORS-safe 통신 (POST text/plain, 3회 자동 재시도)
+ * 3) LocalDemoClient — 백엔드 미연결 시 로컬 체험 모드 (localStorage 기반, 동일한 API 계약)
  */
 
 import {
@@ -11,10 +12,15 @@ import {
   DEFAULT_USER_NAME,
   DEFAULT_TRIP_DAYS,
   clampTripDays,
+  parseMetaNoticeAndDays,
+  parseScheduleMemoAndDay,
   normalizeTime,
   normalizeDate
-} from './constants.js?v=13';
-import { STORAGE_KEYS, extractFirstUrl, normalizeTripId } from './share.js?v=13';
+} from './constants.js?v=15';
+import { STORAGE_KEYS, extractFirstUrl, normalizeTripId } from './share.js?v=15';
+
+export const PRESENCE_TTL_MS = 45000;
+export const PRESENCE_CLIENT_ID_KEY = 'jtravel_client_id';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -25,6 +31,811 @@ function generateClientId(prefix = 'id') {
     return `${prefix}_${crypto.randomUUID()}`;
   }
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function cloneJsonSafe(val) {
+  if (val === null || val === undefined || typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.map(cloneJsonSafe);
+  const out = {};
+  for (const [k, v] of Object.entries(val)) {
+    out[k] = cloneJsonSafe(v);
+  }
+  return out;
+}
+
+/**
+ * Firebase RTDB 키 안전 인코딩 (., #, $, [, ], / 금지 문자 제거)
+ */
+export function encodeFirebaseVoteKey(userName) {
+  const clean = String(userName || DEFAULT_USER_NAME).trim() || DEFAULT_USER_NAME;
+  return encodeURIComponent(clean).replace(/\./g, '%2E');
+}
+
+function decodeFirebaseVoteKey(key) {
+  try {
+    return decodeURIComponent(String(key || '').replace(/%2E/gi, '.'));
+  } catch {
+    return String(key || '');
+  }
+}
+
+export function normalizeFirebaseVotes(rawVotes) {
+  const seen = new Set();
+  const list = [];
+  const pushUnique = (name) => {
+    const clean = String(name || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    list.push(clean);
+  };
+
+  if (Array.isArray(rawVotes)) {
+    for (const v of rawVotes) pushUnique(v);
+  } else if (rawVotes && typeof rawVotes === 'object') {
+    for (const [k, v] of Object.entries(rawVotes)) {
+      if (v === null || v === undefined || v === false) continue;
+      if (v === true) pushUnique(decodeFirebaseVoteKey(k));
+      else pushUnique(v);
+    }
+  }
+  return list;
+}
+
+function normalizeFirebaseTags(rawTags) {
+  if (Array.isArray(rawTags)) {
+    return rawTags.map((t) => String(t || '').trim()).filter(Boolean);
+  }
+  if (rawTags && typeof rawTags === 'object') {
+    return Object.values(rawTags).map((t) => String(t || '').trim()).filter(Boolean);
+  }
+  return [];
+}
+
+function normalizeFirebaseScheduleItem(raw, fallbackId = '') {
+  if (!raw || typeof raw !== 'object') return null;
+  const parsed = parseScheduleMemoAndDay(raw.memo, raw.day);
+  return {
+    id: String(raw.id || fallbackId || '').trim(),
+    day: clampTripDays(parsed.day, 1),
+    time: normalizeTime(raw.time) || '10:00',
+    category: raw.category || 'tour',
+    status: raw.status === 'candidate' ? 'candidate' : 'confirmed',
+    title: String(raw.title || '').trim(),
+    place: String(raw.place || '').trim(),
+    mapUrl: extractFirstUrl(raw.mapUrl || ''),
+    memo: parsed.memo,
+    version: Number(raw.version) || 1,
+    updatedAt: raw.updatedAt || '',
+    updatedBy: raw.updatedBy || ''
+  };
+}
+
+function normalizeFirebaseRestaurantItem(raw, fallbackId = '') {
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    id: String(raw.id || fallbackId || '').trim(),
+    slot: raw.slot || 'place_food',
+    name: String(raw.name || '').trim(),
+    menu: String(raw.menu || '').trim(),
+    price: String(raw.price || '').trim(),
+    tags: normalizeFirebaseTags(raw.tags),
+    mapUrl: extractFirstUrl(raw.mapUrl || ''),
+    memo: String(raw.memo || '').trim(),
+    votes: normalizeFirebaseVotes(raw.votes),
+    version: Number(raw.version) || 1,
+    updatedAt: raw.updatedAt || '',
+    updatedBy: raw.updatedBy || ''
+  };
+}
+
+function normalizeFirebaseChecklistItem(raw, fallbackId = '') {
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    id: String(raw.id || fallbackId || '').trim(),
+    category: raw.category || 'memo',
+    text: String(raw.text || '').trim(),
+    checked: Boolean(raw.checked),
+    checkedBy: String(raw.checkedBy || '').trim(),
+    version: Number(raw.version) || 1,
+    updatedAt: raw.updatedAt || '',
+    updatedBy: raw.updatedBy || ''
+  };
+}
+
+export function extractActivePresenceUsers(rawPresence, now = Date.now()) {
+  if (!rawPresence || typeof rawPresence !== 'object') return [];
+  const seen = new Set();
+  const users = [];
+  for (const entry of Object.values(rawPresence)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const lastSeen = Number(entry.lastSeen);
+    if (!Number.isFinite(lastSeen)) continue;
+    if (now - lastSeen > PRESENCE_TTL_MS) continue;
+    const name = String(entry.name || '').trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    users.push(name);
+  }
+  return users;
+}
+
+/**
+ * Firebase RTDB /trips/<tripId> 원시 스냅샷을 앱 표준 응답 객체로 정규화
+ */
+export function normalizeFirebaseTripSnapshot(raw, { now = Date.now(), pin = '' } = {}) {
+  const obj = raw && typeof raw === 'object' ? raw : {};
+  const rawMeta = obj.meta && typeof obj.meta === 'object' ? obj.meta : {};
+  const serverPin = String(rawMeta.pin || '').trim();
+  const pinProtected = Boolean(serverPin);
+
+  if (pinProtected && String(pin || '').trim() !== serverPin) {
+    return {
+      ok: false,
+      error: 'PIN_REQUIRED',
+      pinRequired: true,
+      pinProtected: true,
+      message: '가족 비밀번호(PIN)를 입력해 주세요.'
+    };
+  }
+
+  const parsedMeta = parseMetaNoticeAndDays(rawMeta.notice, rawMeta.days);
+  const meta = {
+    title: String(rawMeta.title || '').trim() || APP_NAME,
+    startDate: normalizeDate(rawMeta.startDate),
+    days: parsedMeta.days,
+    notice: parsedMeta.notice,
+    updatedAt: rawMeta.updatedAt || '',
+    updatedBy: rawMeta.updatedBy || ''
+  };
+
+  const toList = (collection, normalizer) => {
+    if (!collection || typeof collection !== 'object') return [];
+    const entries = Array.isArray(collection)
+      ? collection.map((v, i) => [String(i), v])
+      : Object.entries(collection);
+    const out = [];
+    for (const [key, val] of entries) {
+      const normalized = normalizer(val, key);
+      if (normalized && normalized.id) out.push(normalized);
+    }
+    return out;
+  };
+
+  return {
+    ok: true,
+    unchanged: false,
+    rev: now,
+    pinProtected,
+    activeUsers: extractActivePresenceUsers(obj.presence, now),
+    data: {
+      meta,
+      schedule: toList(obj.schedule, normalizeFirebaseScheduleItem),
+      restaurants: toList(obj.restaurants, normalizeFirebaseRestaurantItem),
+      checklist: toList(obj.checklist, normalizeFirebaseChecklistItem)
+    }
+  };
+}
+
+function setAtSegments(root, segments, value) {
+  if (segments.length === 0) {
+    return value && typeof value === 'object' ? cloneJsonSafe(value) : {};
+  }
+  const nextRoot = root && typeof root === 'object' && !Array.isArray(root) ? { ...root } : {};
+  let cursor = nextRoot;
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    const seg = segments[i];
+    const existing = cursor[seg];
+    cursor[seg] = existing && typeof existing === 'object' && !Array.isArray(existing)
+      ? { ...existing }
+      : {};
+    cursor = cursor[seg];
+  }
+  const leaf = segments[segments.length - 1];
+  if (value === null || value === undefined) {
+    delete cursor[leaf];
+  } else {
+    cursor[leaf] = cloneJsonSafe(value);
+  }
+  return nextRoot;
+}
+
+/**
+ * Firebase SSE `put` / `patch` 이벤트를 로컬 미러 스냅샷에 불변 병합
+ */
+export function applyFirebaseSseEvent(snapshot, eventType, payload) {
+  const base = snapshot && typeof snapshot === 'object' ? snapshot : {};
+  if (!payload || typeof payload !== 'object') return base;
+  const pathStr = String(payload.path || '/');
+  const segments = pathStr.split('/').filter(Boolean);
+
+  if (eventType === 'put') {
+    return setAtSegments(base, segments, payload.data);
+  }
+
+  if (eventType === 'patch') {
+    if (!payload.data || typeof payload.data !== 'object') return base;
+    let next = base;
+    for (const [relKey, val] of Object.entries(payload.data)) {
+      const relSegments = String(relKey).split('/').filter(Boolean);
+      next = setAtSegments(next, [...segments, ...relSegments], val);
+    }
+    return next;
+  }
+
+  return base;
+}
+
+function getOrCreateTabClientId(sessionStorageImpl) {
+  const store = sessionStorageImpl !== undefined
+    ? sessionStorageImpl
+    : (typeof sessionStorage !== 'undefined' ? sessionStorage : null);
+  try {
+    if (store) {
+      const existing = store.getItem(PRESENCE_CLIENT_ID_KEY);
+      if (existing) return existing;
+      const created = generateClientId('tab');
+      store.setItem(PRESENCE_CLIENT_ID_KEY, created);
+      return created;
+    }
+  } catch {
+    // ignore storage access errors in private browsing
+  }
+  return generateClientId('tab');
+}
+
+/**
+ * Firebase Realtime Database REST + SSE 클라이언트
+ * - 경로 구조: /trips/<tripId> (기본 여행 = 'default')
+ * - 항목별 원자적 PUT/PATCH/DELETE + 사용자별 투표 키(/votes/<encodedUser>)로 4명 동시 편집 무충돌
+ * - EventSource SSE로 0.2초 실시간 동기화
+ */
+export class FirebaseRealtimeClient {
+  constructor({
+    apiUrl,
+    tripId = '',
+    fetchImpl,
+    eventSourceImpl,
+    sessionStorageImpl,
+    maxRetries = 3,
+    baseDelayMs = 350
+  } = {}) {
+    this.apiUrl = String(apiUrl || '').trim().replace(/\/+$/, '');
+    this.tripId = normalizeTripId(tripId);
+    this.fetchImpl = fetchImpl || ((...args) => globalThis.fetch(...args));
+    this.eventSourceImpl = eventSourceImpl;
+    this.clientId = getOrCreateTabClientId(sessionStorageImpl);
+    this.maxRetries = maxRetries;
+    this.baseDelayMs = baseDelayMs;
+    this._mirror = {};
+    this._hasMirror = false;
+  }
+
+  setApiUrl(url) {
+    this.apiUrl = String(url || '').trim().replace(/\/+$/, '');
+    this._mirror = {};
+    this._hasMirror = false;
+  }
+
+  setTripId(tripId) {
+    this.tripId = normalizeTripId(tripId);
+    this._mirror = {};
+    this._hasMirror = false;
+  }
+
+  getTripPath() {
+    const key = this.tripId || 'default';
+    return `${this.apiUrl}/trips/${encodeURIComponent(key)}`;
+  }
+
+  getLatestMirrorResponse({ pin = '', now = Date.now() } = {}) {
+    if (!this._hasMirror) return null;
+    return normalizeFirebaseTripSnapshot(this._mirror, { pin, now });
+  }
+
+  async _requestWithRetry(fn, retries = this.maxRetries) {
+    let lastError = null;
+    for (let attempt = 1; attempt <= retries; attempt += 1) {
+      try {
+        return await fn();
+      } catch (err) {
+        lastError = err;
+        // 4xx 클라이언트 오류는 재시도 불필요
+        if (err && err.status >= 400 && err.status < 500) {
+          throw err;
+        }
+        if (attempt < retries) {
+          await sleep(this.baseDelayMs * Math.pow(2, attempt - 1));
+        }
+      }
+    }
+    throw lastError || new Error('Firebase 네트워크 요청에 실패했습니다.');
+  }
+
+  async _requestJson(pathSuffix = '', { method = 'GET', body, keepalive = false, retries } = {}) {
+    const url = `${this.getTripPath()}${pathSuffix}.json`;
+    const exec = async () => {
+      const options = { method };
+      if (body !== undefined) {
+        options.headers = { 'Content-Type': 'application/json' };
+        options.body = JSON.stringify(body);
+      }
+      if (keepalive) {
+        options.keepalive = true;
+      }
+      const response = await this.fetchImpl(url, options);
+      if (!response.ok) {
+        const err = new Error(`Firebase HTTP ${response.status}`);
+        err.status = response.status;
+        throw err;
+      }
+      if (typeof response.text === 'function') {
+        const text = await response.text();
+        if (!text || !text.trim()) return null;
+        return JSON.parse(text);
+      }
+      if (typeof response.json === 'function') {
+        return response.json();
+      }
+      return null;
+    };
+
+    if (keepalive || retries === 1) {
+      return exec();
+    }
+    return this._requestWithRetry(exec, retries || this.maxRetries);
+  }
+
+  async getAll({ pin = '' } = {}) {
+    const raw = await this._requestJson('');
+    this._mirror = raw && typeof raw === 'object' ? cloneJsonSafe(raw) : {};
+    this._hasMirror = true;
+    return normalizeFirebaseTripSnapshot(this._mirror, { pin });
+  }
+
+  async saveMeta({ meta = {}, pinChanged = false, user } = {}) {
+    const now = new Date().toISOString();
+    const me = String(user || DEFAULT_USER_NAME).trim() || DEFAULT_USER_NAME;
+    const patch = {
+      updatedAt: now,
+      updatedBy: me
+    };
+
+    let hasContentFields = false;
+    if (meta.title !== undefined) {
+      patch.title = String(meta.title || '').trim() || APP_NAME;
+      hasContentFields = true;
+    }
+    if (meta.startDate !== undefined) {
+      patch.startDate = normalizeDate(meta.startDate);
+      hasContentFields = true;
+    }
+    if (meta.notice !== undefined || meta.days !== undefined) {
+      const parsed = parseMetaNoticeAndDays(meta.notice, meta.days);
+      if (meta.notice !== undefined) {
+        patch.notice = parsed.notice;
+        hasContentFields = true;
+      }
+      if (meta.days !== undefined) {
+        patch.days = clampTripDays(parsed.days);
+        hasContentFields = true;
+      }
+    }
+    if (pinChanged === true) {
+      patch.pin = String(meta.pin || '').trim();
+    }
+
+    await this._requestJson('/meta', { method: 'PATCH', body: patch });
+    this._mirror = applyFirebaseSseEvent(this._mirror, 'patch', { path: '/meta', data: patch });
+
+    const res = { ok: true, rev: Date.now() };
+    if (hasContentFields) {
+      const merged = this._mirror.meta || patch;
+      const parsedMerged = parseMetaNoticeAndDays(merged.notice, merged.days);
+      res.meta = {
+        title: String(merged.title || '').trim() || APP_NAME,
+        startDate: normalizeDate(merged.startDate),
+        days: parsedMerged.days,
+        notice: parsedMerged.notice,
+        updatedAt: merged.updatedAt || now,
+        updatedBy: merged.updatedBy || me
+      };
+    }
+    if (pinChanged === true) {
+      res.pinProtected = Boolean(patch.pin);
+    }
+    return res;
+  }
+
+  async upsertSchedule({ item = {}, expectedVersion, force = false, user } = {}) {
+    const id = String(item.id || '').trim() || generateClientId('sch');
+    const encodedId = encodeURIComponent(id);
+    const now = new Date().toISOString();
+    const me = String(user || DEFAULT_USER_NAME).trim() || DEFAULT_USER_NAME;
+
+    let serverItem = null;
+    if (expectedVersion !== undefined || force) {
+      serverItem = await this._requestJson(`/schedule/${encodedId}`);
+      if (!force && expectedVersion !== undefined && serverItem && Number(serverItem.version || 1) !== Number(expectedVersion)) {
+        return {
+          ok: false,
+          conflict: true,
+          entity: 'schedule',
+          latestItem: normalizeFirebaseScheduleItem(serverItem, id)
+        };
+      }
+    }
+
+    const nextVersion = serverItem
+      ? (Number(serverItem.version) || 1) + 1
+      : (expectedVersion !== undefined ? Number(expectedVersion) + 1 : 1);
+
+    const parsed = parseScheduleMemoAndDay(item.memo, item.day);
+    const record = {
+      id,
+      day: clampTripDays(parsed.day, 1),
+      time: normalizeTime(item.time) || '10:00',
+      category: item.category || 'tour',
+      status: item.status === 'candidate' ? 'candidate' : 'confirmed',
+      title: String(item.title || '').trim(),
+      place: String(item.place || '').trim(),
+      mapUrl: extractFirstUrl(item.mapUrl || ''),
+      memo: parsed.memo,
+      version: nextVersion,
+      updatedAt: now,
+      updatedBy: me
+    };
+
+    await this._requestJson(`/schedule/${encodedId}`, { method: 'PUT', body: record });
+    this._mirror = applyFirebaseSseEvent(this._mirror, 'put', { path: `/schedule/${id}`, data: record });
+    return { ok: true, item: record, rev: Date.now() };
+  }
+
+  async deleteSchedule({ id } = {}) {
+    const encodedId = encodeURIComponent(id);
+    await this._requestJson(`/schedule/${encodedId}`, { method: 'DELETE' });
+    this._mirror = applyFirebaseSseEvent(this._mirror, 'put', { path: `/schedule/${id}`, data: null });
+    return { ok: true, deletedId: id, rev: Date.now() };
+  }
+
+  async upsertRestaurant({ item = {}, expectedVersion, force = false, user } = {}) {
+    const id = String(item.id || '').trim() || generateClientId('rest');
+    const encodedId = encodeURIComponent(id);
+    const now = new Date().toISOString();
+    const me = String(user || DEFAULT_USER_NAME).trim() || DEFAULT_USER_NAME;
+    const isEdit = Boolean(expectedVersion !== undefined || force);
+
+    let serverItem = null;
+    if (isEdit) {
+      serverItem = await this._requestJson(`/restaurants/${encodedId}`);
+      if (!force && expectedVersion !== undefined && serverItem && Number(serverItem.version || 1) !== Number(expectedVersion)) {
+        return {
+          ok: false,
+          conflict: true,
+          entity: 'restaurant',
+          latestItem: normalizeFirebaseRestaurantItem(serverItem, id)
+        };
+      }
+    }
+
+    const nextVersion = serverItem
+      ? (Number(serverItem.version) || 1) + 1
+      : (expectedVersion !== undefined ? Number(expectedVersion) + 1 : 1);
+
+    const baseFields = {
+      id,
+      slot: item.slot || serverItem?.slot || 'place_food',
+      name: String(item.name !== undefined ? item.name : (serverItem?.name || '')).trim(),
+      menu: String(item.menu !== undefined ? item.menu : (serverItem?.menu || '')).trim(),
+      price: String(item.price !== undefined ? item.price : (serverItem?.price || '')).trim(),
+      tags: Array.isArray(item.tags) ? item.tags : normalizeFirebaseTags(serverItem?.tags),
+      mapUrl: extractFirstUrl(item.mapUrl !== undefined ? item.mapUrl : (serverItem?.mapUrl || '')),
+      memo: String(item.memo !== undefined ? item.memo : (serverItem?.memo || '')).trim(),
+      version: nextVersion,
+      updatedAt: now,
+      updatedBy: me
+    };
+
+    if (isEdit) {
+      // PATCH로 votes 하위 트리를 절대 건드리지 않아 동시 투표 손실 원천 차단
+      await this._requestJson(`/restaurants/${encodedId}`, { method: 'PATCH', body: baseFields });
+      this._mirror = applyFirebaseSseEvent(this._mirror, 'patch', { path: `/restaurants/${id}`, data: baseFields });
+      const mergedVotes = serverItem?.votes !== undefined ? serverItem.votes : this._mirror?.restaurants?.[id]?.votes;
+      return {
+        ok: true,
+        item: normalizeFirebaseRestaurantItem({ ...baseFields, votes: mergedVotes }, id),
+        rev: Date.now()
+      };
+    }
+
+    const record = { ...baseFields };
+    if (item.autoVote) {
+      const voteKey = encodeFirebaseVoteKey(me);
+      record.votes = { [voteKey]: me };
+    }
+
+    await this._requestJson(`/restaurants/${encodedId}`, { method: 'PUT', body: record });
+    this._mirror = applyFirebaseSseEvent(this._mirror, 'put', { path: `/restaurants/${id}`, data: record });
+    return {
+      ok: true,
+      item: normalizeFirebaseRestaurantItem(record, id),
+      rev: Date.now()
+    };
+  }
+
+  async toggleVote({ id, user } = {}) {
+    const me = String(user || DEFAULT_USER_NAME).trim() || DEFAULT_USER_NAME;
+    const voteKey = encodeFirebaseVoteKey(me);
+    const encodedId = encodeURIComponent(id);
+    const encodedVoteKey = encodeURIComponent(voteKey);
+    const votePath = `/restaurants/${encodedId}/votes/${encodedVoteKey}`;
+
+    const existing = await this._requestJson(votePath);
+    let voted;
+    if (existing !== null && existing !== undefined) {
+      await this._requestJson(votePath, { method: 'DELETE' });
+      voted = false;
+      this._mirror = applyFirebaseSseEvent(this._mirror, 'put', {
+        path: `/restaurants/${id}/votes/${voteKey}`,
+        data: null
+      });
+    } else {
+      await this._requestJson(votePath, { method: 'PUT', body: me });
+      voted = true;
+      this._mirror = applyFirebaseSseEvent(this._mirror, 'put', {
+        path: `/restaurants/${id}/votes/${voteKey}`,
+        data: me
+      });
+    }
+
+    return { ok: true, voted, voteKey, rev: Date.now() };
+  }
+
+  async deleteRestaurant({ id } = {}) {
+    const encodedId = encodeURIComponent(id);
+    await this._requestJson(`/restaurants/${encodedId}`, { method: 'DELETE' });
+    this._mirror = applyFirebaseSseEvent(this._mirror, 'put', { path: `/restaurants/${id}`, data: null });
+    return { ok: true, deletedId: id, rev: Date.now() };
+  }
+
+  async upsertChecklist({ item = {}, expectedVersion, force = false, user } = {}) {
+    const id = String(item.id || '').trim() || generateClientId('chk');
+    const encodedId = encodeURIComponent(id);
+    const now = new Date().toISOString();
+    const me = String(user || DEFAULT_USER_NAME).trim() || DEFAULT_USER_NAME;
+
+    let serverItem = null;
+    if (expectedVersion !== undefined || force) {
+      serverItem = await this._requestJson(`/checklist/${encodedId}`);
+      if (!force && expectedVersion !== undefined && serverItem && Number(serverItem.version || 1) !== Number(expectedVersion)) {
+        return {
+          ok: false,
+          conflict: true,
+          entity: 'checklist',
+          latestItem: normalizeFirebaseChecklistItem(serverItem, id)
+        };
+      }
+    }
+
+    const nextVersion = serverItem
+      ? (Number(serverItem.version) || 1) + 1
+      : (expectedVersion !== undefined ? Number(expectedVersion) + 1 : 1);
+
+    const prevChecked = Boolean(serverItem?.checked);
+    const nextChecked = item.checked !== undefined ? Boolean(item.checked) : prevChecked;
+    const checkedBy = item.checked !== undefined
+      ? (nextChecked ? me : '')
+      : String(serverItem?.checkedBy || '');
+
+    const record = {
+      id,
+      category: item.category || serverItem?.category || 'memo',
+      text: String(item.text !== undefined ? item.text : (serverItem?.text || '')).trim(),
+      checked: nextChecked,
+      checkedBy,
+      version: nextVersion,
+      updatedAt: now,
+      updatedBy: me
+    };
+
+    await this._requestJson(`/checklist/${encodedId}`, { method: 'PUT', body: record });
+    this._mirror = applyFirebaseSseEvent(this._mirror, 'put', { path: `/checklist/${id}`, data: record });
+    return { ok: true, item: record, rev: Date.now() };
+  }
+
+  async toggleChecklist({ id, checked, user } = {}) {
+    const encodedId = encodeURIComponent(id);
+    const me = String(user || DEFAULT_USER_NAME).trim() || DEFAULT_USER_NAME;
+    const now = new Date().toISOString();
+    const existing = await this._requestJson(`/checklist/${encodedId}`);
+    if (!existing || typeof existing !== 'object') {
+      return { ok: false, error: 'NOT_FOUND', message: '항목을 찾을 수 없습니다.' };
+    }
+    const nextChecked = checked !== undefined ? Boolean(checked) : !existing.checked;
+    const patch = {
+      checked: nextChecked,
+      checkedBy: nextChecked ? me : '',
+      version: (Number(existing.version) || 1) + 1,
+      updatedAt: now,
+      updatedBy: me
+    };
+    await this._requestJson(`/checklist/${encodedId}`, { method: 'PATCH', body: patch });
+    this._mirror = applyFirebaseSseEvent(this._mirror, 'patch', { path: `/checklist/${id}`, data: patch });
+    return {
+      ok: true,
+      item: normalizeFirebaseChecklistItem({ ...existing, ...patch }, id),
+      rev: Date.now()
+    };
+  }
+
+  async deleteChecklist({ id } = {}) {
+    const encodedId = encodeURIComponent(id);
+    await this._requestJson(`/checklist/${encodedId}`, { method: 'DELETE' });
+    this._mirror = applyFirebaseSseEvent(this._mirror, 'put', { path: `/checklist/${id}`, data: null });
+    return { ok: true, deletedId: id, rev: Date.now() };
+  }
+
+  async promoteRestaurantToSchedule({ restaurantId, day, time, title, memo, user } = {}) {
+    const rawRest = await this._requestJson(`/restaurants/${encodeURIComponent(restaurantId)}`);
+    if (!rawRest || typeof rawRest !== 'object') {
+      return { ok: false, error: 'NOT_FOUND', message: '장소를 찾을 수 없습니다.' };
+    }
+    const rest = normalizeFirebaseRestaurantItem(rawRest, restaurantId);
+    const slotInfo = getSlotMeta(rest.slot);
+    const memoParts = [];
+    if (rest.menu) memoParts.push(`대표메뉴: ${rest.menu}`);
+    if (rest.price) memoParts.push(`가격대: ${rest.price}`);
+    if (rest.tags?.length) memoParts.push(`특징: ${rest.tags.join(', ')}`);
+    if (rest.memo) memoParts.push(rest.memo);
+    if (rest.votes?.length) memoParts.push(`투표 ${rest.votes.length}표 (${rest.votes.join(', ')})`);
+
+    return this.upsertSchedule({
+      item: {
+        day: day || slotInfo.day || 1,
+        time: time || slotInfo.time || '12:30',
+        category: rest.slot === 'cafe' || rest.slot === 'place_cafe' ? 'cafe' : 'meal',
+        status: 'confirmed',
+        title: title || `${slotInfo.label} - ${rest.name}`,
+        place: rest.name,
+        mapUrl: rest.mapUrl || '',
+        memo: memo !== undefined ? memo : memoParts.join(' / ')
+      },
+      user
+    });
+  }
+
+  async heartbeatPresence({ user } = {}) {
+    const me = String(user || DEFAULT_USER_NAME).trim() || DEFAULT_USER_NAME;
+    const payload = { name: me, lastSeen: Date.now() };
+    try {
+      await this._requestJson(`/presence/${encodeURIComponent(this.clientId)}`, {
+        method: 'PUT',
+        body: payload,
+        retries: 1
+      });
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  clearPresence() {
+    try {
+      const url = `${this.getTripPath()}/presence/${encodeURIComponent(this.clientId)}.json`;
+      const maybePromise = this.fetchImpl(url, {
+        method: 'DELETE',
+        keepalive: true
+      });
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        maybePromise.catch(() => {});
+      }
+    } catch {
+      // ignore unload network errors
+    }
+  }
+
+  /**
+   * Firebase REST Streaming (SSE) 실시간 구독
+   * @param {(normalizedRes: object) => void} onSnapshot
+   * @param {(status: 'connecting'|'connected'|'reconnecting'|'unsupported') => void} onStatus
+   * @param {{ getPin?: () => string }} [opts]
+   * @returns {() => void} unsubscribe 함수
+   */
+  subscribeRealtime(onSnapshot, onStatus, { getPin } = {}) {
+    const EventSourceCtor = this.eventSourceImpl !== undefined
+      ? this.eventSourceImpl
+      : (typeof globalThis !== 'undefined' ? globalThis.EventSource : null);
+
+    if (typeof EventSourceCtor !== 'function') {
+      if (onStatus) onStatus('unsupported');
+      return () => {};
+    }
+
+    let closed = false;
+    let es = null;
+    let reconnectTimer = null;
+    let retryAttempt = 0;
+
+    const cleanupEs = () => {
+      if (es) {
+        try {
+          es.close();
+        } catch {
+          // ignore
+        }
+        es = null;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (closed) return;
+      cleanupEs();
+      if (onStatus) onStatus('reconnecting');
+      const delay = Math.min(30000, 1000 * Math.pow(2, Math.min(retryAttempt, 5)));
+      retryAttempt += 1;
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        if (!closed) connect();
+      }, delay);
+    };
+
+    const handleSseEvent = (type, event) => {
+      if (closed || !event || typeof event.data !== 'string') return;
+      let parsed;
+      try {
+        parsed = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      this._mirror = applyFirebaseSseEvent(this._mirror, type, parsed);
+      this._hasMirror = true;
+      retryAttempt = 0;
+      if (onStatus) onStatus('connected');
+      const currentPin = typeof getPin === 'function' ? getPin() : '';
+      const normalized = normalizeFirebaseTripSnapshot(this._mirror, { pin: currentPin });
+      if (onSnapshot) onSnapshot(normalized);
+    };
+
+    const connect = () => {
+      if (closed) return;
+      cleanupEs();
+      if (onStatus) onStatus(retryAttempt === 0 ? 'connecting' : 'reconnecting');
+      try {
+        es = new EventSourceCtor(`${this.getTripPath()}.json`);
+      } catch {
+        scheduleReconnect();
+        return;
+      }
+
+      es.onopen = () => {
+        if (closed) return;
+        retryAttempt = 0;
+        if (onStatus) onStatus('connected');
+      };
+
+      es.addEventListener('put', (e) => handleSseEvent('put', e));
+      es.addEventListener('patch', (e) => handleSseEvent('patch', e));
+      es.addEventListener('keep-alive', () => {
+        if (closed) return;
+        retryAttempt = 0;
+        if (onStatus) onStatus('connected');
+      });
+      es.addEventListener('cancel', () => scheduleReconnect());
+      es.addEventListener('auth_revoked', () => scheduleReconnect());
+
+      es.onerror = () => {
+        scheduleReconnect();
+      };
+    };
+
+    connect();
+
+    return () => {
+      closed = true;
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+      cleanupEs();
+    };
+  }
 }
 
 /**

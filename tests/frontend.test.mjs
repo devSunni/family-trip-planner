@@ -8,6 +8,8 @@ import {
   parseShareHashParams,
   normalizeTripId,
   getTripCacheKey,
+  isFirebaseUrl,
+  isValidBackendUrl,
   isValidAppsScriptUrl,
   escapeHtml,
   extractFirstUrl,
@@ -18,6 +20,7 @@ import {
 } from '../src/share.js';
 import {
   DEFAULT_API_URL,
+  LEGACY_DEFAULT_APPS_SCRIPT_URL,
   createInitialData,
   clampTripDays,
   parseMetaNoticeAndDays,
@@ -39,7 +42,14 @@ import {
   getScheduledDaysForPlace,
   buildScheduleDraftFromPlace
 } from '../src/constants.js';
-import { AppsScriptClient } from '../src/api.js';
+import {
+  FirebaseRealtimeClient,
+  AppsScriptClient,
+  applyFirebaseSseEvent,
+  normalizeFirebaseTripSnapshot,
+  encodeFirebaseVoteKey,
+  PRESENCE_TTL_MS
+} from '../src/api.js';
 import { TripStore, resolveBackNavigation } from '../src/store.js';
 import {
   renderApp,
@@ -273,23 +283,26 @@ test('AppsScriptClient: 배포 권한 오류(구글 로그인 HTML 반환) 시 �
   assert.match(res.message, /모든 사용자/);
 });
 
-test('초기 상태는 일정·식당·메모가 모두 비어 있고 기본 시트(DEFAULT_API_URL)에 자동 연결됨', async () => {
+test('초기 상태는 일정·식당·메모가 모두 비어 있고 기본 Firebase RTDB(DEFAULT_API_URL)에 자동 연결됨', async () => {
   assert.equal(STORAGE_KEYS.DEMO_DATA, 'ftp_demo_data_v2');
   assert.equal(
     DEFAULT_API_URL,
-    'https://script.google.com/macros/s/AKfycbzGg_DWhj-eK_NORDbk58CLrlhjQoMq-9bDKQggdCJSmsnAx70g7WxNbupvbSCmfgdaoQ/exec'
+    'https://jtravel-66d59-default-rtdb.asia-southeast1.firebasedatabase.app'
   );
+  assert.equal(isFirebaseUrl(DEFAULT_API_URL), true);
 
   const initial = createInitialData();
   assert.deepEqual(initial.schedule, []);
   assert.deepEqual(initial.restaurants, []);
   assert.deepEqual(initial.checklist, []);
 
-  // 빈 localStorage + 해시 없음 -> 기본 공유 시트로 자동 remote 모드 시작
+  // 빈 localStorage + 해시 없음 -> 기본 Firebase 실시간 DB로 자동 remote 모드 시작
   const autoStore = new TripStore();
   assert.equal(autoStore.state.mode, 'remote');
+  assert.equal(autoStore.state.backendType, 'firebase');
   assert.equal(autoStore.state.apiUrl, DEFAULT_API_URL);
   assert.equal(autoStore.state.isDefaultSheet, true);
+  assert.equal(autoStore.isFirebaseBackend(), true);
   autoStore.stopPolling();
 });
 
@@ -402,11 +415,11 @@ test('UI 라벨 일관성 및 Smart Paste 모달 마크업 검증: 장소 용어
   assert.ok(!indexHtml.includes('식당 투표'), 'index.html에 "식당 투표" 문구가 없어야 함');
   assert.match(indexHtml, /<title>jTravel<\/title>/);
   assert.match(indexHtml, /apple-mobile-web-app-title" content="jTravel"/);
-  assert.match(indexHtml, /styles\.css\?v=13/);
-  assert.match(indexHtml, /src\/main\.js\?v=13/);
-  assert.match(indexHtml, /icon-180\.png\?v=14/);
-  assert.match(indexHtml, /icon\.svg\?v=14/);
-  assert.match(indexHtml, /manifest\.webmanifest\?v=14/);
+  assert.match(indexHtml, /styles\.css\?v=15/);
+  assert.match(indexHtml, /src\/main\.js\?v=15/);
+  assert.match(indexHtml, /icon-180\.png\?v=15/);
+  assert.match(indexHtml, /icon\.svg\?v=15/);
+  assert.match(indexHtml, /manifest\.webmanifest\?v=15/);
   assert.ok(!indexHtml.includes('</script></script>'), 'index.html에 중복 </script> 닫는 태그가 없어야 함');
   assert.match(indexHtml, /leaflet@1\.9\.4|leaflet\/1\.9\.4/);
   assert.match(indexHtml, /theme-color" content="#F7F7F8"/);
@@ -1021,9 +1034,9 @@ test('타이포그래피 앱 아이콘: icon.svg + icon-180.png + icon-512.png �
   assert.equal(manifest.name, 'jTravel');
   assert.equal(manifest.short_name, 'jTravel');
   assert.equal(manifest.background_color, '#FFFFFF');
-  assert.ok(manifest.icons.some((i) => i.src.includes('icon.svg?v=14')));
-  assert.ok(manifest.icons.some((i) => i.src.includes('icon-180.png?v=14') && i.sizes === '180x180'));
-  assert.ok(manifest.icons.some((i) => i.src.includes('icon-512.png?v=14') && i.sizes === '512x512'));
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon.svg?v=15')));
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon-180.png?v=15') && i.sizes === '180x180'));
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon-512.png?v=15') && i.sizes === '512x512'));
 });
 
 test('구글맵 지원 & 해외여행 대응: URL 생성, 공유 문구 파싱, 좌표 추출, 글로벌 지오코딩 & 글로벌 타일 판별', async () => {
@@ -1144,27 +1157,21 @@ test('여행별 데이터 분리(tripId & 공유 링크 & 캐시 격리): 기본
   assert.notEqual(keyA, keyB);
   assert.notEqual(keyA, keyC);
 
-  // TripStore: 새 분리 여행 추가 및 전환 시 요청에 tripId 전달 및 목록 관리 확인
+  // TripStore: 새 분리 여행 추가 및 전환 시 Firebase /trips/<tripId>.json 경로 분리 및 목록 관리 확인
   const seenRequests = [];
   const store = new TripStore({
     defaultApiUrl: DEFAULT_API_URL,
+    eventSourceImpl: null,
     fetchImpl: async (url) => {
       seenRequests.push(url);
-      const u = new URL(url);
-      const tId = u.searchParams.get('tripId') || '';
+      const isOsaka = url.includes('/trips/osaka2026');
       return {
         ok: true,
         text: async () => JSON.stringify({
-          ok: true,
-          rev: 1,
-          tripId: tId,
-          activeUsers: ['아빠'],
-          data: {
-            meta: { title: tId === 'osaka2026' ? '오사카 가족여행' : '준소시지 2박 3일 여행', startDate: '', notice: '' },
-            schedule: [],
-            restaurants: [],
-            checklist: []
-          }
+          meta: { title: isOsaka ? '오사카 가족여행' : '준소시지 2박 3일 여행', startDate: '', days: 3, notice: '', pin: '' },
+          schedule: {},
+          restaurants: {},
+          checklist: {}
         })
       };
     }
@@ -1178,15 +1185,395 @@ test('여행별 데이터 분리(tripId & 공유 링크 & 캐시 격리): 기본
   assert.equal(addRes.ok, true);
   assert.equal(store.state.tripId, 'osaka2026');
   assert.equal(store.state.isDefaultSheet, false);
-  assert.ok(seenRequests.some((u) => u.includes('tripId=osaka2026')));
+  assert.ok(seenRequests.some((u) => u.includes('/trips/osaka2026.json')));
   assert.equal(store.state.savedTrips.length, 2);
 
-  // 기본 경주 여행으로 복귀 시 tripId 빈값 확인
+  // 기본 경주 여행으로 복귀 시 /trips/default.json 경로 확인
   const backRes = await store.restoreDefaultSheet();
   assert.equal(backRes.ok, true);
   assert.equal(store.state.tripId, '');
   assert.equal(store.state.isDefaultSheet, true);
-  assert.ok(!seenRequests[seenRequests.length - 1].includes('tripId='));
+  assert.ok(seenRequests.some((u) => u.includes('/trips/default.json')));
 
   store.stopPolling();
+});
+
+test('Firebase URL 판별(isFirebaseUrl) 및 백엔드 URL 검증 + 구 기본 Apps Script 자동 마이그레이션', () => {
+  assert.equal(isFirebaseUrl('https://jtravel-66d59-default-rtdb.asia-southeast1.firebasedatabase.app'), true);
+  assert.equal(isFirebaseUrl('https://my-app.firebaseio.com/'), true);
+  assert.equal(isFirebaseUrl('https://script.google.com/macros/s/AKfycb123/exec'), false);
+  assert.equal(isFirebaseUrl('not-a-url'), false);
+
+  assert.equal(isValidBackendUrl(DEFAULT_API_URL), true);
+  assert.equal(isValidBackendUrl(LEGACY_DEFAULT_APPS_SCRIPT_URL), true);
+  assert.equal(isValidBackendUrl('javascript:alert(1)'), false);
+
+  // 기존 기본 Apps Script URL이 localStorage에 저장되어 있으면 기본 Firebase로 자동 전환
+  const mem = new Map([[STORAGE_KEYS.API_URL, LEGACY_DEFAULT_APPS_SCRIPT_URL]]);
+  const storage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k)
+  };
+  const migratedStore = new TripStore({ storage });
+  assert.equal(migratedStore.state.apiUrl, DEFAULT_API_URL);
+  assert.equal(migratedStore.state.backendType, 'firebase');
+  assert.equal(migratedStore.isFirebaseBackend(), true);
+  migratedStore.stopPolling();
+
+  // 사용자가 직접 입력한 커스텀 Apps Script URL은 AppsScriptClient로 그대로 유지
+  const customAppsScript = 'https://script.google.com/macros/s/AKfycb_custom_user_sheet/exec';
+  const memCustom = new Map([[STORAGE_KEYS.API_URL, customAppsScript]]);
+  const storageCustom = {
+    getItem: (k) => (memCustom.has(k) ? memCustom.get(k) : null),
+    setItem: (k, v) => memCustom.set(k, String(v)),
+    removeItem: (k) => memCustom.delete(k)
+  };
+  const customStore = new TripStore({ storage: storageCustom });
+  assert.equal(customStore.state.apiUrl, customAppsScript);
+  assert.equal(customStore.state.backendType, 'apps_script');
+  assert.equal(customStore.isFirebaseBackend(), false);
+  customStore.stopPolling();
+});
+
+test('Firebase SSE put/patch 병합(applyFirebaseSseEvent): 루트·일정·4명 동시 투표·접속자 45초 만료·PIN 검사', () => {
+  const now = 1_700_000_100_000;
+  // 1) Root put
+  let mirror = applyFirebaseSseEvent({}, 'put', {
+    path: '/',
+    data: {
+      meta: { title: '준소시지 2박 3일 여행', startDate: '2026-12-25', days: 3, notice: '', pin: '' },
+      schedule: {
+        sch_1: { id: 'sch_1', day: 1, time: '06:00', category: 'move', status: 'confirmed', title: '출발', place: '소노캄 경주', version: 1 }
+      },
+      restaurants: {
+        rest_1: { id: 'rest_1', slot: 'place_food', name: '보문갈비', menu: '갈비', votes: {}, version: 1 }
+      },
+      presence: {
+        tab_active: { name: '아빠', lastSeen: now - 10_000 },
+        tab_stale: { name: '옛접속자', lastSeen: now - PRESENCE_TTL_MS - 5_000 }
+      }
+    }
+  });
+
+  // 2) Nested /schedule/<id> add, update, delete
+  mirror = applyFirebaseSseEvent(mirror, 'put', {
+    path: '/schedule/sch_2',
+    data: { id: 'sch_2', day: 2, time: '10:00', category: 'tour', status: 'confirmed', title: '불국사', place: '불국사', version: 1 }
+  });
+  mirror = applyFirebaseSseEvent(mirror, 'patch', {
+    path: '/schedule/sch_2',
+    data: { title: '불국사 산책', version: 2 }
+  });
+  mirror = applyFirebaseSseEvent(mirror, 'put', { path: '/schedule/sch_1', data: null });
+
+  // 3) Nested /restaurants/<id>/votes/<encodedUser> 4명 동시 투표 추가 및 1명 취소
+  const voters = ['아빠', '엄마', '큰딸.민지', '작은아들'];
+  for (const v of voters) {
+    const k = encodeFirebaseVoteKey(v);
+    assert.ok(!k.includes('.'), 'Firebase 투표 키에는 점(.)이 포함되면 안 됨');
+    mirror = applyFirebaseSseEvent(mirror, 'put', {
+      path: `/restaurants/rest_1/votes/${k}`,
+      data: v
+    });
+  }
+  // 엄마 투표 취소
+  mirror = applyFirebaseSseEvent(mirror, 'put', {
+    path: `/restaurants/rest_1/votes/${encodeFirebaseVoteKey('엄마')}`,
+    data: null
+  });
+
+  // 4) Nested /presence/<clientId> 신규 접속자 추가
+  mirror = applyFirebaseSseEvent(mirror, 'put', {
+    path: '/presence/tab_mom',
+    data: { name: '엄마', lastSeen: now - 2_000 }
+  });
+
+  const normalized = normalizeFirebaseTripSnapshot(mirror, { now });
+  assert.equal(normalized.ok, true);
+  assert.equal(normalized.data.meta.title, '준소시지 2박 3일 여행');
+  assert.equal(normalized.data.schedule.length, 1);
+  assert.equal(normalized.data.schedule[0].id, 'sch_2');
+  assert.equal(normalized.data.schedule[0].title, '불국사 산책');
+  assert.equal(normalized.data.schedule[0].version, 2);
+  assert.deepEqual(normalized.data.restaurants[0].votes, ['아빠', '큰딸.민지', '작은아들']);
+  assert.deepEqual(normalized.activeUsers, ['아빠', '엄마'], '45초 지난 접속자는 자동 제외되어야 함');
+
+  // 5) PIN 보호 검증
+  const pinMirror = applyFirebaseSseEvent(mirror, 'patch', {
+    path: '/meta',
+    data: { pin: '4321' }
+  });
+  const denied = normalizeFirebaseTripSnapshot(pinMirror, { now, pin: '' });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.error, 'PIN_REQUIRED');
+  assert.equal(denied.pinProtected, true);
+  const allowed = normalizeFirebaseTripSnapshot(pinMirror, { now, pin: '4321' });
+  assert.equal(allowed.ok, true);
+  assert.equal(allowed.pinProtected, true);
+});
+
+test('FirebaseRealtimeClient: 항목별 원자적 쓰기, 4명 동시 toggleVote 무충돌, expectedVersion 충돌 감지, tripId 격리', async () => {
+  // 가상 Firebase RTDB 인메모리 서버 (REST PUT/PATCH/DELETE/GET 정확 모사)
+  const db = {
+    trips: {
+      default: {
+        meta: { title: '준소시지 2박 3일 여행', startDate: '2026-12-25', days: 3, notice: '', pin: '9999' },
+        schedule: {
+          sch_1: { id: 'sch_1', day: 1, time: '09:00', category: 'tour', status: 'confirmed', title: '원래 일정', place: '첨성대', version: 2 }
+        },
+        restaurants: {
+          rest_1: { id: 'rest_1', slot: 'place_food', name: '보문갈비', menu: '갈비', price: '', tags: [], mapUrl: '', memo: '', votes: {}, version: 1 }
+        }
+      },
+      osaka: {
+        meta: { title: '오사카 여행', startDate: '2027-01-10', days: 4, notice: '', pin: '' }
+      }
+    }
+  };
+
+  const getNode = (segs) => {
+    let cur = db;
+    for (const s of segs) {
+      if (!cur || typeof cur !== 'object') return null;
+      cur = cur[s];
+    }
+    return cur === undefined ? null : JSON.parse(JSON.stringify(cur));
+  };
+
+  const setNode = (segs, val) => {
+    let cur = db;
+    for (let i = 0; i < segs.length - 1; i += 1) {
+      if (!cur[segs[i]] || typeof cur[segs[i]] !== 'object') cur[segs[i]] = {};
+      cur = cur[segs[i]];
+    }
+    const leaf = segs[segs.length - 1];
+    if (val === null) delete cur[leaf];
+    else cur[leaf] = JSON.parse(JSON.stringify(val));
+  };
+
+  const patchNode = (segs, patchObj) => {
+    let cur = db;
+    for (const s of segs) {
+      if (!cur[s] || typeof cur[s] !== 'object') cur[s] = {};
+      cur = cur[s];
+    }
+    for (const [k, v] of Object.entries(patchObj)) {
+      if (v === null) delete cur[k];
+      else cur[k] = JSON.parse(JSON.stringify(v));
+    }
+  };
+
+  const requests = [];
+  const mockFirebaseFetch = async (url, options = {}) => {
+    const method = (options.method || 'GET').toUpperCase();
+    const u = new URL(url);
+    const rawPath = u.pathname.replace(/\.json$/, '');
+    const segs = rawPath.split('/').filter(Boolean).map((s) => decodeURIComponent(s));
+    const body = options.body ? JSON.parse(options.body) : undefined;
+    requests.push({ method, segs, body });
+
+    if (method === 'GET') {
+      return { ok: true, text: async () => JSON.stringify(getNode(segs)) };
+    }
+    if (method === 'PUT') {
+      setNode(segs, body);
+      return { ok: true, text: async () => JSON.stringify(body) };
+    }
+    if (method === 'PATCH') {
+      patchNode(segs, body);
+      return { ok: true, text: async () => JSON.stringify(body) };
+    }
+    if (method === 'DELETE') {
+      setNode(segs, null);
+      return { ok: true, text: async () => 'null' };
+    }
+    return { ok: false, status: 405, text: async () => '' };
+  };
+
+  const clientDefault = new FirebaseRealtimeClient({
+    apiUrl: DEFAULT_API_URL,
+    tripId: '',
+    fetchImpl: mockFirebaseFetch
+  });
+  const clientOsaka = new FirebaseRealtimeClient({
+    apiUrl: DEFAULT_API_URL,
+    tripId: 'osaka',
+    fetchImpl: mockFirebaseFetch
+  });
+
+  // 1) tripId 격리: /trips/default vs /trips/osaka
+  assert.equal(clientDefault.getTripPath(), `${DEFAULT_API_URL}/trips/default`);
+  assert.equal(clientOsaka.getTripPath(), `${DEFAULT_API_URL}/trips/osaka`);
+  const osakaAll = await clientOsaka.getAll();
+  assert.equal(osakaAll.ok, true);
+  assert.equal(osakaAll.data.meta.title, '오사카 여행');
+
+  // 2) saveMeta는 pinChanged !== true일 때 서버의 pin을 보존해야 함
+  await clientDefault.saveMeta({ meta: { title: '수정된 경주 여행', days: 4, notice: '공지' }, pinChanged: false, user: '아빠' });
+  assert.equal(db.trips.default.meta.pin, '9999', 'pinChanged=false일 때 기존 PIN이 유지되어야 함');
+  assert.equal(db.trips.default.meta.title, '수정된 경주 여행');
+  assert.equal(db.trips.default.meta.days, 4);
+
+  // 3) expectedVersion 충돌 감지
+  const conflictRes = await clientDefault.upsertSchedule({
+    item: { id: 'sch_1', day: 1, time: '10:00', title: '충돌 수정', place: '첨성대' },
+    expectedVersion: 1, // 서버는 version 2!
+    user: '엄마'
+  });
+  assert.equal(conflictRes.ok, false);
+  assert.equal(conflictRes.conflict, true);
+  assert.equal(conflictRes.entity, 'schedule');
+  assert.equal(conflictRes.latestItem.version, 2);
+
+  // 정상 version으로 업데이트 시 version 3 + 해당 항목만 PUT
+  const okUpdate = await clientDefault.upsertSchedule({
+    item: { id: 'sch_1', day: 1, time: '10:30', title: '정상 수정', place: '첨성대' },
+    expectedVersion: 2,
+    user: '엄마'
+  });
+  assert.equal(okUpdate.ok, true);
+  assert.equal(okUpdate.item.version, 3);
+  assert.equal(db.trips.default.schedule.sch_1.title, '정상 수정');
+
+  // 4) 4명이 동시에 같은 식당에 투표 -> 각자 고유 키로 원자적 PUT, 4표 전부 보존!
+  await Promise.all([
+    clientDefault.toggleVote({ id: 'rest_1', user: '아빠' }),
+    clientDefault.toggleVote({ id: 'rest_1', user: '엄마' }),
+    clientDefault.toggleVote({ id: 'rest_1', user: '큰딸.1' }),
+    clientDefault.toggleVote({ id: 'rest_1', user: '막내' })
+  ]);
+  const afterVotes = await clientDefault.getAll({ pin: '9999' });
+  assert.equal(afterVotes.ok, true);
+  assert.equal(afterVotes.data.restaurants[0].votes.length, 4);
+  assert.deepEqual(new Set(afterVotes.data.restaurants[0].votes), new Set(['아빠', '엄마', '큰딸.1', '막내']));
+
+  // 5) 식당 상세 수정(PATCH) 시 기존 4표가 절대 덮어씌워지지 않고 보존되어야 함
+  const editRest = await clientDefault.upsertRestaurant({
+    item: { id: 'rest_1', name: '보문갈비 본점', menu: '한우갈비', slot: 'place_food' },
+    expectedVersion: 1,
+    user: '아빠'
+  });
+  assert.equal(editRest.ok, true);
+  assert.equal(editRest.item.name, '보문갈비 본점');
+  assert.equal(editRest.item.votes.length, 4, '식당 수정 시 기존 가족 투표가 100% 보존되어야 함');
+
+  // 6) 한 명이 투표 취소 -> 나머지 3표 유지
+  const cancelRes = await clientDefault.toggleVote({ id: 'rest_1', user: '엄마' });
+  assert.equal(cancelRes.ok, true);
+  assert.equal(cancelRes.voted, false);
+  const afterCancel = await clientDefault.getAll({ pin: '9999' });
+  assert.deepEqual(new Set(afterCancel.data.restaurants[0].votes), new Set(['아빠', '큰딸.1', '막내']));
+});
+
+test('TripStore + Firebase SSE(EventSource): 0.2초 실시간 푸시 반영, pendingWrites 역전 차단, 설정 UI 문구 검증', async () => {
+  const createdSources = [];
+  class MockEventSource {
+    constructor(url) {
+      this.url = url;
+      this.listeners = new Map();
+      this.closed = false;
+      createdSources.push(this);
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    emit(type, payload) {
+      const list = this.listeners.get(type) || [];
+      for (const fn of list) fn({ data: JSON.stringify(payload) });
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+
+  let resolveWrite;
+  let getCount = 0;
+  const mockFetch = async (url, opts = {}) => {
+    const method = (opts.method || 'GET').toUpperCase();
+    if (method === 'GET' && url.endsWith('/trips/default.json')) {
+      getCount += 1;
+      return {
+        ok: true,
+        text: async () => JSON.stringify({
+          meta: { title: '경주 가족여행', startDate: '2026-12-25', days: 3, notice: '', pin: '' },
+          schedule: {
+            sch_1: { id: 'sch_1', day: 1, time: '09:00', title: '초기 일정', place: '불국사', version: 1 }
+          },
+          restaurants: {}
+        })
+      };
+    }
+    if (url.includes('/presence/')) {
+      return { ok: true, text: async () => '{}' };
+    }
+    if (method === 'PUT' && url.includes('/schedule/')) {
+      return new Promise((resolve) => {
+        resolveWrite = () => resolve({ ok: true, text: async () => opts.body || '{}' });
+      });
+    }
+    return { ok: true, text: async () => 'null' };
+  };
+
+  const store = new TripStore({
+    defaultApiUrl: DEFAULT_API_URL,
+    fetchImpl: mockFetch,
+    eventSourceImpl: MockEventSource
+  });
+
+  await store.init('');
+  assert.equal(createdSources.length, 1);
+  assert.equal(createdSources[0].url, `${DEFAULT_API_URL}/trips/default.json`);
+  assert.equal(getCount, 1);
+
+  const es = createdSources[0];
+  es.onopen?.();
+  assert.equal(store.state.realtimeStatus, 'connected');
+  assert.equal(store.pollTimer, null, 'Firebase SSE 연결 시 5초 Apps Script 폴링 타이머를 돌리지 않아야 함');
+  assert.equal(store.fallbackPollTimer, null, 'SSE 연결 중에는 폴백 폴링도 꺼져 있어야 함');
+
+  // 1) 다른 가족이 원격에서 일정을 추가하면 SSE put으로 즉시 반영
+  es.emit('put', {
+    path: '/',
+    data: {
+      meta: { title: '경주 가족여행', startDate: '2026-12-25', days: 3, notice: '', pin: '' },
+      schedule: {
+        sch_1: { id: 'sch_1', day: 1, time: '09:00', title: '초기 일정', place: '불국사', version: 1 }
+      }
+    }
+  });
+  es.emit('put', {
+    path: '/schedule/sch_remote',
+    data: { id: 'sch_remote', day: 2, time: '14:00', title: '엄마가 추가한 카페', place: '아덴', version: 1 }
+  });
+  assert.equal(store.state.data.schedule.length, 2);
+  assert.ok(store.state.data.schedule.some((s) => s.title === '엄마가 추가한 카페'));
+
+  // 2) 로컬 낙관적 쓰기 진행 중(pendingWrites > 0)에는 SSE 스냅샷이 로컬 변경을 덮어쓰지 않아야 함
+  const writePromise = store.upsertSchedule({ id: 'sch_local', day: 1, time: '11:00', title: '내가 방금 추가한 일정' });
+  assert.equal(store.pendingWrites, 1);
+  assert.ok(store.state.data.schedule.some((s) => s.id === 'sch_local'));
+
+  // 쓰기 완료 전에 구 스냅샷 기반 SSE가 도착해도 sch_local이 사라지면 안 됨
+  es.emit('put', {
+    path: '/meta/notice',
+    data: '다른 가족 공지'
+  });
+  assert.ok(store.state.data.schedule.some((s) => s.id === 'sch_local'), 'pendingWrites > 0 동안 SSE가 로컬 낙관적 추가를 되돌리면 안 됨');
+
+  resolveWrite();
+  await writePromise;
+  assert.equal(store.pendingWrites, 0);
+
+  // 3) UI 검증: 헤더에 'Firebase 실시간', 설정 탭에 'Firebase 실시간 연결됨' + 접이식 '구글 시트로 직접 연동하기 (선택)'
+  store.setUI({ activeTab: 'setup' });
+  const setupHtml = renderApp(store.state);
+  assert.match(setupHtml, /Firebase 실시간/);
+  assert.match(setupHtml, /Firebase 실시간 연결됨/);
+  assert.match(setupHtml, /구글 시트로 직접 연동하기 \(선택\)/);
+  assert.match(setupHtml, /<details class="setup-accordion"/);
+
+  store.stopPolling();
+  assert.equal(es.closed, true, 'stopPolling 호출 시 SSE EventSource가 깔끔하게 종료되어야 함');
 });

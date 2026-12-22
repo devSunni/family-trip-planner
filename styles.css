@@ -1806,6 +1806,57 @@ body.header-compact .top-header .trip-title {
   min-width: 0;
 }
 
+.setup-card-collapsible {
+  padding: 0;
+  overflow: hidden;
+}
+
+.setup-accordion-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.setup-accordion-summary::-webkit-details-marker {
+  display: none;
+}
+
+.setup-accordion-title {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.02em;
+}
+
+.setup-accordion-sub {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.setup-accordion-chevron {
+  font-size: 1.2rem;
+  font-weight: 600;
+  color: var(--text-light);
+  transition: transform 0.18s ease;
+  flex-shrink: 0;
+}
+
+.setup-accordion[open] .setup-accordion-chevron {
+  transform: rotate(90deg);
+}
+
+.setup-accordion-body {
+  padding: 0 20px 20px;
+  border-top: var(--hairline) solid var(--separator);
+  padding-top: 16px;
+}
+
 .setup-card h2 {
   margin: 0 0 6px;
   font-size: 1.06rem;

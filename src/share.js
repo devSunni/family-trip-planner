@@ -1,7 +1,11 @@
 /**
- * 가족 공유 링크 인코딩/디코딩 및 Apps Script URL 검증
- * 보안 원칙: 공유 링크 해시(#api=...)에는 절대 PIN을 포함하지 않음!
+ * 가족 공유 링크 인코딩/디코딩 및 백엔드 URL 검증 (Firebase RTDB + Google Apps Script)
+ * 보안 원칙: 공유 링크 해시(#api=... / #trip=...)에는 절대 PIN을 포함하지 않음!
  */
+
+import { isFirebaseUrl } from './constants.js?v=15';
+
+export { isFirebaseUrl };
 
 export const STORAGE_KEYS = {
   API_URL: 'ftp_api_url_v1',
@@ -43,20 +47,27 @@ export function getTripCacheKey(baseKey, apiUrl = '', tripId = '') {
 }
 
 /**
- * 구글 Apps Script 웹 앱 URL 유효성 검사
+ * 백엔드 URL 유효성 검사 (Firebase Realtime Database 및 Google Apps Script 모두 허용)
+ * 예: https://jtravel-66d59-default-rtdb.asia-southeast1.firebasedatabase.app
  * 예: https://script.google.com/macros/s/AKfy.../exec
  */
-export function isValidAppsScriptUrl(url) {
+export function isValidBackendUrl(url) {
   if (!url || typeof url !== 'string') return false;
   const trimmed = url.trim();
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-    // 실제 Google Apps Script URL 또는 테스트/프록시 HTTP URL 허용 (script.google.com 권장 표시)
     return Boolean(parsed.hostname);
   } catch {
     return false;
   }
+}
+
+/**
+ * 하위 호환용 별칭 (Firebase RTDB 및 Apps Script URL 모두 허용)
+ */
+export function isValidAppsScriptUrl(url) {
+  return isValidBackendUrl(url);
 }
 
 export function isOfficialAppsScriptHost(url) {
@@ -82,7 +93,8 @@ export function buildShareLink(pageUrl, apiUrl, defaultApiUrl = '', tripId = '')
   if (!cleanApi) {
     return cleanTrip ? `${base}#trip=${encodeURIComponent(cleanTrip)}` : base;
   }
-  const isDefault = Boolean(cleanDefault && cleanApi === cleanDefault);
+  const normUrl = (u) => String(u || '').trim().replace(/\/+$/, '');
+  const isDefault = Boolean(cleanDefault && normUrl(cleanApi) === normUrl(cleanDefault));
   const parts = [];
   if (!isDefault) {
     parts.push(`api=${encodeURIComponent(cleanApi)}`);

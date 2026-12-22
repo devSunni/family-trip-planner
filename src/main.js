@@ -2,11 +2,12 @@
  * 앱 진입점 (부트스트랩, 이벤트 위임, Apple 뒤로가기, 스크롤 컴팩트 헤더, 실시간 동기화)
  */
 
-import { TripStore, resolveBackNavigation } from './store.js?v=13';
+import { TripStore, resolveBackNavigation } from './store.js?v=15';
 import {
   APP_NAME,
   DEFAULT_API_URL,
   DEFAULT_TRIP_DAYS,
+  isFirebaseUrl,
   clampTripDays,
   calculateEndDate,
   calculateTripDaysFromRange,
@@ -14,17 +15,17 @@ import {
   normalizeDate,
   buildScheduleDraftFromPlace,
   getPlaceCategoryMeta
-} from './constants.js?v=13';
+} from './constants.js?v=15';
 import {
   STORAGE_KEYS,
   buildShareLink,
-  isValidAppsScriptUrl,
+  isValidBackendUrl,
   normalizeTripId,
   parseMapShareText,
   inferPlaceCategory,
   extractFirstUrl,
   mergeAddressIntoMemo
-} from './share.js?v=13';
+} from './share.js?v=15';
 import {
   renderApp,
   renderPlacesResults,
@@ -38,8 +39,8 @@ import {
   renderConflictModal,
   renderPinPromptModal,
   showToast
-} from './ui.js?v=13';
-import { PlacesMapController } from './map.js?v=13';
+} from './ui.js?v=15';
+import { PlacesMapController } from './map.js?v=15';
 
 const store = new TripStore();
 const appRoot = document.getElementById('app');
@@ -145,7 +146,8 @@ async function loadCodeGsSource() {
     if (res.ok) {
       codeGsText = await res.text();
       codeGsLoaded = true;
-      render();
+      const pre = document.getElementById('code-gs-preview');
+      if (pre) pre.textContent = codeGsText;
       return codeGsText;
     }
   } catch {
@@ -153,7 +155,8 @@ async function loadCodeGsSource() {
   }
   codeGsText = '// apps-script/Code.gs 파일을 불러오지 못했습니다. 저장소의 apps-script/Code.gs 파일을 직접 확인해 주세요.';
   codeGsLoaded = true;
-  render();
+  const pre = document.getElementById('code-gs-preview');
+  if (pre) pre.textContent = codeGsText;
   return codeGsText;
 }
 
@@ -1070,24 +1073,26 @@ document.addEventListener('click', async (event) => {
     }
 
     case 'restore-default-sheet': {
-      showToast('기본 공유 시트에 연결 중...', 'default');
+      const defaultIsFb = isFirebaseUrl(store.defaultApiUrl || DEFAULT_API_URL);
+      showToast(defaultIsFb ? '기본 Firebase에 연결 중...' : '기본 공유 시트에 연결 중...', 'default');
       const res = await store.restoreDefaultSheet();
       if (res?.ok) {
-        if (window.location.hash.includes('api=')) {
+        placesMap.resetForTripSwitch();
+        if (window.location.hash.includes('api=') || window.location.hash.includes('trip=')) {
           replaceUrlPreservingHistory(window.location.pathname + window.location.search);
         }
-        showToast('기본 공유 시트로 복원했어요.', 'success');
+        showToast(defaultIsFb ? '기본 Firebase로 복원했어요.' : '기본 공유 시트로 복원했어요.', 'success');
       } else if (res?.pinRequired) {
         openModal(renderPinPromptModal(res.message), { pushHistory: false });
       } else {
-        showToast(res?.message || '기본 시트 연결에 실패했어요.', 'error');
+        showToast(res?.message || '기본 백엔드 연결에 실패했어요.', 'error');
       }
       break;
     }
 
     case 'disconnect-sheet': {
       closeModal();
-      if (window.location.hash.includes('api=')) {
+      if (window.location.hash.includes('api=') || window.location.hash.includes('trip=')) {
         replaceUrlPreservingHistory(window.location.pathname + window.location.search);
       }
       await store.disconnectToDemo();
@@ -1340,7 +1345,7 @@ document.addEventListener('submit', async (event) => {
 
     case 'add-trip-workspace': {
       const label = String(fd.get('label') || '').trim();
-      const splitMode = String(fd.get('splitMode') || 'sheet');
+      const splitMode = String(fd.get('splitMode') || 'namespace');
       const customApiUrl = String(fd.get('apiUrl') || '').trim();
       const rawTripId = normalizeTripId(fd.get('tripId') || '');
 
@@ -1352,18 +1357,14 @@ document.addEventListener('submit', async (event) => {
       let targetApiUrl = '';
       let targetTripId = '';
       if (splitMode === 'sheet') {
-        if (!isValidAppsScriptUrl(customApiUrl)) {
-          showToast('새 구글 시트의 Apps Script 웹 앱 URL을 입력해 주세요.', 'error');
+        if (!isValidBackendUrl(customApiUrl)) {
+          showToast('올바른 Firebase 또는 Apps Script URL을 입력해 주세요.', 'error');
           return;
         }
         targetApiUrl = customApiUrl;
       } else {
-        if (!rawTripId) {
-          showToast('분리할 여행 ID를 영문·숫자로 입력해 주세요 (예: osaka2026).', 'error');
-          return;
-        }
         targetApiUrl = store.state.apiUrl || store.state.defaultApiUrl || DEFAULT_API_URL;
-        targetTripId = rawTripId;
+        targetTripId = rawTripId || `trip_${Date.now().toString(36).slice(-5)}`;
       }
 
       showToast(`'${label}' 여행에 연결하는 중...`, 'default');
@@ -1373,6 +1374,10 @@ document.addEventListener('submit', async (event) => {
         tripId: targetTripId
       });
       if (res?.ok) {
+        // 새 여행 초기 제목이 비어 있으면 입력한 여행 이름으로 자동 저장
+        if (isFirebaseUrl(targetApiUrl) && (!store.state.data.meta?.title || store.state.data.meta.title === APP_NAME)) {
+          await store.saveMeta({ title: label });
+        }
         placesMap.resetForTripSwitch();
         const nextUrl = buildShareLink(
           window.location.href,
@@ -1394,18 +1399,27 @@ document.addEventListener('submit', async (event) => {
     case 'connect-sheet': {
       const apiUrl = String(fd.get('apiUrl') || '').trim();
       const pin = String(fd.get('pin') || '').trim();
-      if (!isValidAppsScriptUrl(apiUrl)) {
-        showToast('올바른 웹 앱 URL(https://script.google.com/...)을 입력해 주세요.', 'error');
+      if (!isValidBackendUrl(apiUrl)) {
+        showToast('올바른 Firebase RTDB 또는 Apps Script URL을 입력해 주세요.', 'error');
         return;
       }
-      showToast('구글 시트 연결 테스트 중...', 'default');
+      const targetIsFb = isFirebaseUrl(apiUrl);
+      showToast(targetIsFb ? 'Firebase 실시간 연결 테스트 중...' : '구글 시트 연결 테스트 중...', 'default');
       const res = await store.connectRemote(apiUrl, pin);
       if (res?.ok) {
-        const isDefault = Boolean(store.state.defaultApiUrl && apiUrl === store.state.defaultApiUrl);
-        const nextUrl = isDefault
-          ? window.location.pathname + window.location.search
-          : window.location.pathname + window.location.search + `#api=${encodeURIComponent(apiUrl)}`;
-        showToast('구글 시트 연결 완료. 실시간 동기화가 시작됩니다.', 'success');
+        placesMap.resetForTripSwitch();
+        const nextUrl = buildShareLink(
+          window.location.href,
+          store.state.apiUrl,
+          store.state.defaultApiUrl || DEFAULT_API_URL,
+          store.state.tripId || ''
+        );
+        showToast(
+          targetIsFb
+            ? 'Firebase 실시간 연결 완료. 0.2초 실시간 동기화가 시작됩니다.'
+            : '구글 시트 연결 완료. 실시간 동기화가 시작됩니다.',
+          'success'
+        );
         switchTab('schedule');
         replaceUrlPreservingHistory(nextUrl);
       } else if (res?.pinRequired) {
@@ -1583,24 +1597,34 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// 탭이 다시 보일 때 / 온라인 복귀 시 즉시 동기화
+// 탭이 다시 보일 때 / 온라인 복귀 / 페이지 이탈 시 실시간 동기화 & 접속 상태 정리
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && store.state.mode === 'remote' && !store.state.pinRequired) {
-    store.syncNow({ forceFull: false, silent: true });
+  if (document.visibilityState === 'visible') {
+    store.handleVisibilityResume();
   }
 });
 
 window.addEventListener('online', () => {
-  if (store.state.mode === 'remote') {
-    store.syncNow({ forceFull: false });
-  }
+  store.handleOnline();
 });
+
+window.addEventListener('pagehide', () => {
+  store.clearPresence();
+});
+
+document.addEventListener('toggle', (event) => {
+  const target = event.target;
+  if (target?.matches?.('[data-setup-accordion="apps-script"]') && target.open && !codeGsLoaded) {
+    loadCodeGsSource();
+  }
+}, true);
 
 window.addEventListener('hashchange', async () => {
   if (store.applyShareHash(window.location.hash)) {
+    placesMap.resetForTripSwitch();
     await store.syncNow({ forceFull: true });
     store.startPolling();
-    showToast('공유된 가족 시트에 자동 연결되었어요.', 'success');
+    showToast('공유된 가족 여행에 자동 연결되었어요.', 'success');
   }
 });
 
