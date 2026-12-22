@@ -5,6 +5,7 @@
 import {
   DEFAULT_API_URL,
   SCHEDULE_CATEGORIES,
+  PLACE_CATEGORIES,
   MEAL_SLOTS,
   RESTAURANT_TAG_PRESETS,
   CHECKLIST_CATEGORIES,
@@ -12,13 +13,21 @@ import {
   TIME_PRESETS,
   getCategoryMeta,
   getSlotMeta,
+  getPlaceCategoryGroup,
+  getPlaceCategoryOrder,
+  getPlaceDisplayBadge,
+  getScheduledDaysForPlace,
   getChecklistCategoryMeta,
   formatDayLabel,
   formatTripDateRange,
+  normalizeTime,
+  normalizeDate,
+  isDirectNaverUrl,
+  isDirectKakaoUrl,
   buildNaverMapUrl,
   buildKakaoMapUrl
-} from './constants.js?v=3';
-import { escapeHtml, buildShareLink } from './share.js?v=3';
+} from './constants.js?v=4';
+import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=4';
 
 export function showToast(message, type = 'default') {
   const root = document.getElementById('toast-root');
@@ -52,27 +61,28 @@ export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {})
         <div class="header-row-main">
           <div class="trip-title-wrap">
             <button type="button" class="trip-title-btn" data-action="open-meta-modal" title="여행 제목·날짜·공지 수정">
-              <h1 class="trip-title">${escapeHtml(title)}</h1>
-              <span class="trip-edit-hint" aria-hidden="true">✏️</span>
+              <h1 class="trip-title">${escapeHtml(title)}<span class="trip-edit-hint" aria-hidden="true"> ✏️</span></h1>
             </button>
+          </div>
+          <div class="header-meta-actions">
             <div class="trip-subtitle">
               <span>📅 ${escapeHtml(dateRange)}</span>
             </div>
-          </div>
-          <div class="header-actions">
-            <button type="button" class="icon-btn user-pill" data-action="open-nickname-modal" title="내 별명 바꾸기">
-              <span>👤</span>
-              <span>${escapeHtml(userName)}</span>
-            </button>
-            ${mode === 'remote' ? `
-              <button type="button" class="icon-btn" data-action="refresh-now" title="지금 새로고침" aria-label="새로고침">
-                🔄
+            <div class="header-actions">
+              <button type="button" class="icon-btn user-pill" data-action="open-nickname-modal" title="내 별명 바꾸기">
+                <span>👤</span>
+                <span>${escapeHtml(userName)}</span>
               </button>
-            ` : ''}
-            <button type="button" class="icon-btn primary-outline" data-action="copy-share-link" title="가족 공유 링크 복사">
-              <span>🔗</span>
-              <span class="hide-xs">공유</span>
-            </button>
+              ${mode === 'remote' ? `
+                <button type="button" class="icon-btn" data-action="refresh-now" title="지금 새로고침" aria-label="새로고침">
+                  🔄
+                </button>
+              ` : ''}
+              <button type="button" class="icon-btn primary-outline" data-action="copy-share-link" title="가족 공유 링크 복사">
+                <span>🔗</span>
+                <span>공유</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -121,7 +131,7 @@ export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {})
         🗓️ 2박 3일 일정 <span class="tab-count">${scheduleCount}</span>
       </button>
       <button type="button" class="desktop-tab-btn ${ui.activeTab === 'restaurants' ? 'active' : ''}" data-action="switch-tab" data-tab="restaurants">
-        🍽️ 식당 후보 & 투표 <span class="tab-count">${restCount}</span>
+        📍 장소 후보 & 투표 <span class="tab-count">${restCount}</span>
       </button>
       <button type="button" class="desktop-tab-btn ${ui.activeTab === 'checklist' ? 'active' : ''}" data-action="switch-tab" data-tab="checklist">
         📝 메모 & 체크리스트 <span class="tab-count">${chkPending}</span>
@@ -145,7 +155,7 @@ export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {})
     ` : ''}
     ${ui.activeTab === 'restaurants' ? `
       <button type="button" class="fab-btn" data-action="open-restaurant-modal">
-        ＋ 식당 추가
+        ＋ 장소 추가
       </button>
     ` : ''}
 
@@ -155,8 +165,8 @@ export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {})
         <span>일정</span>
       </button>
       <button type="button" class="mobile-nav-btn ${ui.activeTab === 'restaurants' ? 'active' : ''}" data-action="switch-tab" data-tab="restaurants">
-        <span class="nav-icon">🍽️</span>
-        <span>식당 투표</span>
+        <span class="nav-icon">📍</span>
+        <span>장소</span>
       </button>
       <button type="button" class="mobile-nav-btn ${ui.activeTab === 'checklist' ? 'active' : ''}" data-action="switch-tab" data-tab="checklist">
         <span class="nav-icon">📝</span>
@@ -254,7 +264,7 @@ function renderScheduleTab(state) {
 function renderDayColumn(day, startDate, allSchedule) {
   const items = allSchedule
     .filter((item) => Number(item.day) === day)
-    .sort((a, b) => String(a.time || '99:99').localeCompare(String(b.time || '99:99')));
+    .sort((a, b) => (normalizeTime(a.time) || '99:99').localeCompare(normalizeTime(b.time) || '99:99'));
 
   return `
     <section class="day-column" aria-label="${day}일차 일정">
@@ -286,15 +296,19 @@ function renderDayColumn(day, startDate, allSchedule) {
 function renderScheduleCard(item) {
   const cat = getCategoryMeta(item.category);
   const isCandidate = item.status === 'candidate';
+  const displayTime = normalizeTime(item.time) || '10:00';
+  const cleanMap = extractFirstUrl(item.mapUrl);
   const query = item.place || item.title;
-  const naverUrl = buildNaverMapUrl(query, item.mapUrl);
-  const kakaoUrl = buildKakaoMapUrl(query, item.mapUrl);
+  const naverUrl = buildNaverMapUrl(query, cleanMap);
+  const kakaoUrl = buildKakaoMapUrl(query, cleanMap);
+  const directNaver = isDirectNaverUrl(cleanMap);
+  const directKakao = isDirectKakaoUrl(cleanMap);
 
   return `
     <article class="card card-clickable schedule-card ${isCandidate ? 'is-candidate' : ''}" data-action="edit-schedule" data-id="${escapeHtml(item.id)}">
       <div class="card-top">
         <div class="card-badges">
-          <span class="time-badge">${escapeHtml(item.time || '10:00')}</span>
+          <span class="time-badge">${escapeHtml(displayTime)}</span>
           <span class="cat-badge">${cat.icon} ${escapeHtml(cat.label)}</span>
         </div>
         <button
@@ -315,11 +329,11 @@ function renderScheduleCard(item) {
 
       <div class="card-footer">
         <div class="map-links">
-          <a class="map-link naver" href="${escapeHtml(naverUrl)}" target="_blank" rel="noopener noreferrer" data-stop-prop="1">
-            N 네이버지도
+          <a class="map-link naver ${directNaver ? 'is-direct' : ''}" href="${escapeHtml(naverUrl)}" target="_blank" rel="noopener noreferrer" data-stop-prop="1" title="${directNaver ? '저장된 네이버지도 링크 바로 열기' : '네이버지도 검색'}">
+            N 네이버지도${directNaver ? ' ↗' : ''}
           </a>
-          <a class="map-link kakao" href="${escapeHtml(kakaoUrl)}" target="_blank" rel="noopener noreferrer" data-stop-prop="1">
-            K 카카오맵
+          <a class="map-link kakao ${directKakao ? 'is-direct' : ''}" href="${escapeHtml(kakaoUrl)}" target="_blank" rel="noopener noreferrer" data-stop-prop="1" title="${directKakao ? '저장된 카카오맵 링크 바로 열기' : '카카오맵 검색'}">
+            K 카카오맵${directKakao ? ' ↗' : ''}
           </a>
         </div>
         <span class="meta-attr">
@@ -331,33 +345,104 @@ function renderScheduleCard(item) {
 }
 
 /* ===========================
- * Tab 2: 식당 후보 & 투표
+ * Tab 2: 장소 후보 & 투표 (기존 Restaurants 시트 100% 호환)
  * =========================== */
 
 function renderRestaurantsTab(state) {
   const { data, ui, userName } = state;
-  let list = [...data.restaurants];
-  if (ui.slotFilter !== 'all') {
-    list = list.filter((r) => r.slot === ui.slotFilter);
+  const allPlaces = data.restaurants || [];
+  const scheduleList = data.schedule || [];
+
+  // 분류별 개수 집계
+  const catCounts = { all: allPlaces.length };
+  for (const p of allPlaces) {
+    const g = getPlaceCategoryGroup(p.slot);
+    catCounts[g] = (catCounts[g] || 0) + 1;
   }
+
+  let list = allPlaces.map((p) => ({
+    ...p,
+    _scheduledDays: getScheduledDaysForPlace(p, scheduleList)
+  }));
+
+  if (ui.slotFilter !== 'all') {
+    list = list.filter((p) => getPlaceCategoryGroup(p.slot) === ui.slotFilter);
+  }
+
+  if (ui.onlyUnscheduled) {
+    list = list.filter((p) => p._scheduledDays.length === 0);
+  }
+
+  const q = String(ui.placeSearch || '').trim().toLowerCase();
+  if (q) {
+    list = list.filter((p) =>
+      String(p.name || '').toLowerCase().includes(q) ||
+      String(p.menu || '').toLowerCase().includes(q) ||
+      String(p.memo || '').toLowerCase().includes(q) ||
+      (Array.isArray(p.tags) && p.tags.some((t) => String(t).toLowerCase().includes(q)))
+    );
+  }
+
   if (ui.restaurantSort === 'votes') {
-    list.sort((a, b) => (b.votes?.length || 0) - (a.votes?.length || 0) || String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    list.sort((a, b) =>
+      (b.votes?.length || 0) - (a.votes?.length || 0) ||
+      getPlaceCategoryOrder(a.slot) - getPlaceCategoryOrder(b.slot) ||
+      String(a.name || '').localeCompare(String(b.name || ''), 'ko')
+    );
+  } else if (ui.restaurantSort === 'category') {
+    list.sort((a, b) =>
+      getPlaceCategoryOrder(a.slot) - getPlaceCategoryOrder(b.slot) ||
+      (b.votes?.length || 0) - (a.votes?.length || 0) ||
+      String(a.name || '').localeCompare(String(b.name || ''), 'ko')
+    );
   } else {
     list.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   }
 
+  const scheduledTotal = allPlaces.filter((p) => getScheduledDaysForPlace(p, scheduleList).length > 0).length;
+
   return `
     <div class="section-toolbar">
-      <div class="filter-pills" role="tablist" aria-label="식사 시간대 필터">
-        ${MEAL_SLOTS.map((slot) => `
-          <button type="button" class="filter-pill ${ui.slotFilter === slot.id ? 'active' : ''}" data-action="filter-slot" data-slot="${slot.id}">
-            ${escapeHtml(slot.short)}
-          </button>
-        `).join('')}
+      <div class="filter-pills" role="tablist" aria-label="장소 분류 필터">
+        ${PLACE_CATEGORIES.map((cat) => {
+          const cnt = catCounts[cat.id] || 0;
+          return `
+            <button type="button" class="filter-pill ${ui.slotFilter === cat.id ? 'active' : ''}" data-action="filter-slot" data-slot="${cat.id}">
+              ${cat.id === 'all' ? '' : `${cat.icon} `}${escapeHtml(cat.short)}${cnt > 0 ? ` (${cnt})` : ''}
+            </button>
+          `;
+        }).join('')}
       </div>
-      <div style="display:flex;gap:6px;align-items:center;">
+      <button type="button" class="btn btn-primary btn-sm desktop-only-btn" data-action="open-restaurant-modal">
+        ＋ 장소 추가
+      </button>
+    </div>
+
+    <div class="places-controls-row">
+      <div class="place-search-wrap">
+        <input
+          type="search"
+          class="place-search-input"
+          data-action-input="place-search"
+          placeholder="🔍 장소 이름·메뉴·주소 검색 (${allPlaces.length}곳 중 ${scheduledTotal}곳 일정 반영)"
+          value="${escapeHtml(ui.placeSearch || '')}"
+          autocomplete="off"
+        >
+      </div>
+      <div class="places-sort-group">
+        <button
+          type="button"
+          class="btn btn-sm ${ui.onlyUnscheduled ? 'btn-accent' : 'btn-secondary'}"
+          data-action="toggle-unscheduled-only"
+          title="아직 일정에 넣지 않은 장소만 보기"
+        >
+          ${ui.onlyUnscheduled ? '✓ 미반영만' : '미반영만'}
+        </button>
         <button type="button" class="btn btn-sm ${ui.restaurantSort === 'votes' ? 'btn-primary' : 'btn-secondary'}" data-action="sort-restaurants" data-sort="votes">
           🔥 인기순
+        </button>
+        <button type="button" class="btn btn-sm ${ui.restaurantSort === 'category' ? 'btn-primary' : 'btn-secondary'}" data-action="sort-restaurants" data-sort="category">
+          📂 분류순
         </button>
         <button type="button" class="btn btn-sm ${ui.restaurantSort === 'latest' ? 'btn-primary' : 'btn-secondary'}" data-action="sort-restaurants" data-sort="latest">
           🕒 최신순
@@ -367,13 +452,15 @@ function renderRestaurantsTab(state) {
 
     ${list.length === 0 ? `
       <div class="empty-state">
-        <div class="empty-state-icon">🍽️</div>
-        <div>아직 등록된 식당 후보가 없어요 — '+ 식당 추가'로 첫 후보를 올려보세요!</div>
-        <div style="margin-top:10px;">
-          <button type="button" class="btn btn-primary btn-sm" data-action="open-restaurant-modal">
-            ＋ 첫 식당 후보 올리기
-          </button>
-        </div>
+        <div class="empty-state-icon">📍</div>
+        <div>${allPlaces.length === 0 ? "아직 등록된 장소가 없어요 — '+ 장소 추가'로 첫 장소를 올려보세요!" : '조건에 맞는 장소가 없어요.'}</div>
+        ${allPlaces.length === 0 ? `
+          <div style="margin-top:10px;">
+            <button type="button" class="btn btn-primary btn-sm" data-action="open-restaurant-modal">
+              ＋ 첫 장소 추가
+            </button>
+          </div>
+        ` : ''}
       </div>
     ` : `
       <div class="restaurant-grid">
@@ -384,21 +471,32 @@ function renderRestaurantsTab(state) {
 }
 
 function renderRestaurantCard(rest, userName) {
-  const slot = getSlotMeta(rest.slot);
+  const badgeText = getPlaceDisplayBadge(rest.slot);
   const votes = Array.isArray(rest.votes) ? rest.votes : [];
   const hasVoted = votes.includes(userName);
-  const naverUrl = buildNaverMapUrl(rest.name, rest.mapUrl);
-  const kakaoUrl = buildKakaoMapUrl(rest.name, rest.mapUrl);
+  const cleanMap = extractFirstUrl(rest.mapUrl);
+  const naverUrl = buildNaverMapUrl(rest.name, cleanMap);
+  const kakaoUrl = buildKakaoMapUrl(rest.name, cleanMap);
+  const directNaver = isDirectNaverUrl(cleanMap);
+  const directKakao = isDirectKakaoUrl(cleanMap);
+  const scheduledDays = Array.isArray(rest._scheduledDays) ? rest._scheduledDays : [];
+  const isScheduled = scheduledDays.length > 0;
+  const scheduledBadgeLabel = isScheduled
+    ? `📅 ${scheduledDays.join('·')}일차 반영됨`
+    : '';
 
   return `
-    <article class="card card-clickable restaurant-card" data-action="edit-restaurant" data-id="${escapeHtml(rest.id)}">
+    <article class="card card-clickable restaurant-card ${isScheduled ? 'is-scheduled-place' : ''}" data-action="edit-restaurant" data-id="${escapeHtml(rest.id)}">
       <div class="restaurant-head">
         <div style="min-width:0;flex:1;">
-          <span class="slot-badge">${escapeHtml(slot.label)}</span>
+          <div class="place-badge-row">
+            <span class="slot-badge">${escapeHtml(badgeText)}</span>
+            ${isScheduled ? `<span class="scheduled-badge">${escapeHtml(scheduledBadgeLabel)}</span>` : ''}
+          </div>
           <h3 class="card-title">${escapeHtml(rest.name)}</h3>
           ${(rest.menu || rest.price) ? `
             <div class="card-place">
-              ${rest.menu ? `<span>🍴 ${escapeHtml(rest.menu)}</span>` : ''}
+              ${rest.menu ? `<span>✨ ${escapeHtml(rest.menu)}</span>` : ''}
               ${rest.price ? `<span>· 💵 ${escapeHtml(rest.price)}</span>` : ''}
             </div>
           ` : ''}
@@ -429,23 +527,23 @@ function renderRestaurantCard(rest, userName) {
         <span>투표한 가족:</span>
         ${votes.length > 0
           ? votes.map((v) => `<span class="voter-pill">${escapeHtml(v)}</span>`).join('')
-          : `<span class="meta-attr">아직 없음 · 첫 투표를 눌러보세요!</span>`
+          : `<span class="meta-attr">아직 없음 · 가고 싶으면 👍 투표!</span>`
         }
       </div>
 
       <div class="card-footer">
         <div class="map-links">
-          <a class="map-link naver" href="${escapeHtml(naverUrl)}" target="_blank" rel="noopener noreferrer" data-stop-prop="1">N 네이버지도</a>
-          <a class="map-link kakao" href="${escapeHtml(kakaoUrl)}" target="_blank" rel="noopener noreferrer" data-stop-prop="1">K 카카오맵</a>
+          <a class="map-link naver ${directNaver ? 'is-direct' : ''}" href="${escapeHtml(naverUrl)}" target="_blank" rel="noopener noreferrer" data-stop-prop="1">N 네이버지도${directNaver ? ' ↗' : ''}</a>
+          <a class="map-link kakao ${directKakao ? 'is-direct' : ''}" href="${escapeHtml(kakaoUrl)}" target="_blank" rel="noopener noreferrer" data-stop-prop="1">K 카카오맵${directKakao ? ' ↗' : ''}</a>
         </div>
         <button
           type="button"
-          class="btn btn-sm btn-accent"
+          class="btn btn-sm ${isScheduled ? 'btn-secondary' : 'btn-accent'}"
           data-action="open-promote-modal"
           data-id="${escapeHtml(rest.id)}"
           data-stop-prop="1"
         >
-          🗓️ 일정에 확정 반영
+          ${isScheduled ? '🗓️ 일정에 또 추가' : '🗓️ 일정에 반영'}
         </button>
       </div>
     </article>
@@ -730,7 +828,7 @@ export function renderScheduleModal(item = null, defaultDay = 1) {
             </div>
             <div class="form-group">
               <label class="form-label" for="sch-time">시간 <span class="req">*</span></label>
-              <input id="sch-time" name="time" type="time" class="form-input" value="${escapeHtml(data.time || '10:00')}" required>
+              <input id="sch-time" name="time" type="time" class="form-input" value="${escapeHtml(normalizeTime(data.time) || '10:00')}" required>
             </div>
           </div>
 
@@ -763,14 +861,30 @@ export function renderScheduleModal(item = null, defaultDay = 1) {
             </div>
           </div>
 
+          <div class="map-paste-card">
+            <div class="map-paste-head">
+              <span class="map-paste-title">📋 네이버·카카오 지도 공유 문구 붙여넣기</span>
+              <button type="button" class="btn btn-sm btn-secondary" data-action="paste-map-clipboard">
+                클립보드 붙여넣기
+              </button>
+            </div>
+            <textarea
+              class="map-paste-input"
+              rows="2"
+              data-map-paste-box="1"
+              placeholder="[네이버지도] 장소·주소·링크를 통째로 붙여넣으면 아래 칸에 자동 입력돼요!"
+            ></textarea>
+            <div class="map-paste-status" data-map-paste-status="1" aria-live="polite"></div>
+          </div>
+
           <div class="form-group">
-            <label class="form-label" for="sch-place">장소 이름 <span class="opt">선택 (지도 검색에 사용)</span></label>
-            <input id="sch-place" name="place" type="text" class="form-input" placeholder="예: 강릉 초당순두부마을" value="${escapeHtml(data.place || '')}" maxlength="120">
+            <label class="form-label" for="sch-place">장소 이름 <span class="opt">선택 (지도 공유 문구 바로 붙여넣기 가능)</span></label>
+            <input id="sch-place" name="place" type="text" class="form-input" data-map-smart-field="place" placeholder="예: 황리단길 공영주차장" value="${escapeHtml(data.place || '')}" maxlength="120">
           </div>
 
           <div class="form-group">
             <label class="form-label" for="sch-map">지도 링크 <span class="opt">선택 (비워두면 자동 검색)</span></label>
-            <input id="sch-map" name="mapUrl" type="url" class="form-input" placeholder="https://naver.me/... 또는 카카오맵 URL" value="${escapeHtml(data.mapUrl || '')}">
+            <input id="sch-map" name="mapUrl" type="text" inputmode="url" class="form-input" data-map-smart-field="url" placeholder="https://naver.me/... 또는 지도 공유 문구 붙여넣기" value="${escapeHtml(extractFirstUrl(data.mapUrl || ''))}">
           </div>
 
           <div class="form-group">
@@ -793,10 +907,10 @@ export function renderScheduleModal(item = null, defaultDay = 1) {
   `;
 }
 
-export function renderRestaurantModal(item = null, defaultSlot = 'd1_lunch') {
+export function renderRestaurantModal(item = null, defaultSlot = 'place_food') {
   const isEdit = Boolean(item && item.id);
   const data = item || {
-    slot: defaultSlot === 'all' ? 'd1_lunch' : defaultSlot,
+    slot: defaultSlot === 'all' ? 'place_food' : defaultSlot,
     name: '',
     menu: '',
     price: '',
@@ -809,37 +923,60 @@ export function renderRestaurantModal(item = null, defaultSlot = 'd1_lunch') {
 
   return `
     <div class="modal-backdrop" data-modal-backdrop="1">
-      <div class="modal-panel" role="dialog" aria-modal="true" aria-label="${isEdit ? '식당 수정' : '식당 후보 추가'}">
+      <div class="modal-panel" role="dialog" aria-modal="true" aria-label="${isEdit ? '장소 정보 수정' : '새 장소 추가'}">
         <div class="modal-header">
-          <h2 class="modal-title">${isEdit ? '🍽️ 식당 정보 수정' : '🍽️ 식당 후보 올리기'}</h2>
+          <h2 class="modal-title">${isEdit ? '📍 장소 정보 수정' : '📍 새 장소 추가'}</h2>
           <button type="button" class="modal-close" data-action="close-modal" aria-label="닫기">✕</button>
         </div>
         <form data-form="save-restaurant">
           <input type="hidden" name="id" value="${escapeHtml(data.id || '')}">
           <input type="hidden" name="version" value="${escapeHtml(data.version || '')}">
 
-          <div class="form-group">
-            <label class="form-label" for="rest-name">식당 이름 <span class="req">*</span></label>
-            <input id="rest-name" name="name" type="text" class="form-input" placeholder="식당 이름만 입력해도 바로 저장돼요!" value="${escapeHtml(data.name || '')}" maxlength="100" required autofocus>
+          <div class="map-paste-card">
+            <div class="map-paste-head">
+              <span class="map-paste-title">📋 네이버·카카오 지도 공유 문구 붙여넣기</span>
+              <button type="button" class="btn btn-sm btn-secondary" data-action="paste-map-clipboard">
+                클립보드 붙여넣기
+              </button>
+            </div>
+            <textarea
+              class="map-paste-input"
+              rows="2"
+              data-map-paste-box="1"
+              placeholder="[네이버지도] 장소·주소·링크를 통째로 붙여넣으면 아래 칸에 자동 입력돼요!"
+            ></textarea>
+            <div class="map-paste-status" data-map-paste-status="1" aria-live="polite"></div>
           </div>
 
           <div class="form-group">
-            <label class="form-label" for="rest-slot">식사 시간대</label>
+            <label class="form-label" for="rest-name">장소 이름 <span class="req">*</span> <span class="opt">지도 문구 바로 붙여넣기 가능</span></label>
+            <input id="rest-name" name="name" type="text" class="form-input" data-map-smart-field="place" placeholder="장소 이름만 입력해도 바로 저장돼요!" value="${escapeHtml(data.name || '')}" maxlength="100" required autofocus>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="rest-slot">장소 분류</label>
             <select id="rest-slot" name="slot" class="form-select">
-              ${MEAL_SLOTS.filter((s) => s.id !== 'all').map((s) => `
-                <option value="${s.id}" ${data.slot === s.id ? 'selected' : ''}>${escapeHtml(s.label)}</option>
-              `).join('')}
+              <optgroup label="장소 분류">
+                ${PLACE_CATEGORIES.filter((c) => c.id !== 'all').map((c) => `
+                  <option value="${c.id}" ${data.slot === c.id ? 'selected' : ''}>${c.icon} ${escapeHtml(c.label)}</option>
+                `).join('')}
+              </optgroup>
+              <optgroup label="끼니별 지정 (선택)">
+                ${MEAL_SLOTS.filter((s) => s.id !== 'all' && s.id !== 'cafe').map((s) => `
+                  <option value="${s.id}" ${data.slot === s.id ? 'selected' : ''}>🍽️ ${escapeHtml(s.label)}</option>
+                `).join('')}
+              </optgroup>
             </select>
           </div>
 
           <div class="form-row-2">
             <div class="form-group">
-              <label class="form-label" for="rest-menu">대표 메뉴 <span class="opt">선택</span></label>
-              <input id="rest-menu" name="menu" type="text" class="form-input" placeholder="예: 생선구이, 물회" value="${escapeHtml(data.menu || '')}" maxlength="150">
+              <label class="form-label" for="rest-menu">대표 메뉴 / 특징 <span class="opt">선택</span></label>
+              <input id="rest-menu" name="menu" type="text" class="form-input" placeholder="예: 갈비, 국보 투어, 오션뷰" value="${escapeHtml(data.menu || '')}" maxlength="150">
             </div>
             <div class="form-group">
-              <label class="form-label" for="rest-price">가격대 <span class="opt">선택</span></label>
-              <input id="rest-price" name="price" type="text" class="form-input" placeholder="예: 1인 2만원" value="${escapeHtml(data.price || '')}" maxlength="60">
+              <label class="form-label" for="rest-price">가격대 / 입장료 <span class="opt">선택</span></label>
+              <input id="rest-price" name="price" type="text" class="form-input" placeholder="예: 1인 2만원, 무료" value="${escapeHtml(data.price || '')}" maxlength="60">
             </div>
           </div>
 
@@ -862,12 +999,12 @@ export function renderRestaurantModal(item = null, defaultSlot = 'd1_lunch') {
 
           <div class="form-group">
             <label class="form-label" for="rest-map">지도 링크 <span class="opt">선택</span></label>
-            <input id="rest-map" name="mapUrl" type="url" class="form-input" placeholder="https://naver.me/... 또는 카카오맵 URL" value="${escapeHtml(data.mapUrl || '')}">
+            <input id="rest-map" name="mapUrl" type="text" inputmode="url" class="form-input" data-map-smart-field="url" placeholder="https://naver.me/... 또는 지도 공유 문구 붙여넣기" value="${escapeHtml(extractFirstUrl(data.mapUrl || ''))}">
           </div>
 
           <div class="form-group">
-            <label class="form-label" for="rest-memo">추천 이유 / 메모 <span class="opt">선택</span></label>
-            <textarea id="rest-memo" name="memo" class="form-textarea" placeholder="아이 메뉴, 웨이팅, 브레이크타임 등" maxlength="600">${escapeHtml(data.memo || '')}</textarea>
+            <label class="form-label" for="rest-memo">주소 / 추천 이유 / 메모 <span class="opt">선택</span></label>
+            <textarea id="rest-memo" name="memo" class="form-textarea" placeholder="주소, 주차 팁, 웨이팅, 영업시간 등" maxlength="600">${escapeHtml(data.memo || '')}</textarea>
           </div>
 
           ${!isEdit ? `
@@ -1014,7 +1151,7 @@ export function renderMetaModal(meta) {
           </div>
           <div class="form-group">
             <label class="form-label" for="meta-date">출발 날짜 (1일차) <span class="opt">2일차·3일차 요일이 자동 계산됩니다</span></label>
-            <input id="meta-date" name="startDate" type="date" class="form-input" value="${escapeHtml(meta.startDate || '')}">
+            <input id="meta-date" name="startDate" type="date" class="form-input" value="${escapeHtml(normalizeDate(meta.startDate))}">
           </div>
           <div class="form-group">
             <label class="form-label" for="meta-notice">상단 가족 공지 <span class="opt">선택</span></label>

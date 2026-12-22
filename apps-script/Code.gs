@@ -265,11 +265,9 @@ function handleSaveMeta_(ss, payload, user) {
   for (var j = 0; j < keys.length; j++) {
     var key = keys[j];
     var rowData = [key, updates[key], now, user];
-    if (keyToRow[key]) {
-      sheet.getRange(keyToRow[key], 1, 1, 4).setValues([rowData]);
-    } else {
-      sheet.appendRow(rowData);
-    }
+    var targetRow = keyToRow[key] || (sheet.getLastRow() + 1);
+    setPlainTextFormat_(sheet, targetRow, 2);
+    sheet.getRange(targetRow, 1, 1, 4).setValues([rowData]);
   }
 
   var rev = bumpRev_();
@@ -306,7 +304,7 @@ function handleUpsertSchedule_(ss, payload, user) {
     var updated = {
       id: existing.id,
       day: clampDay_(item.day !== undefined ? item.day : existing.day),
-      time: sanitizeText_(item.time !== undefined ? item.time : existing.time, 10) || '10:00',
+      time: formatSheetTime_(item.time !== undefined ? item.time : existing.time) || '10:00',
       category: sanitizeText_(item.category !== undefined ? item.category : existing.category, 20) || 'etc',
       status: item.status === 'candidate' ? 'candidate' : (item.status === 'confirmed' ? 'confirmed' : existing.status),
       title: sanitizeText_(item.title !== undefined ? item.title : existing.title, 100),
@@ -322,6 +320,7 @@ function handleUpsertSchedule_(ss, payload, user) {
       return { ok: false, error: 'VALIDATION_ERROR', message: '일정 제목을 입력해 주세요.' };
     }
 
+    setPlainTextFormat_(sheet, found.rowIndex, 3);
     sheet.getRange(found.rowIndex, 1, 1, HEADERS.Schedule.length).setValues([scheduleToRow_(updated)]);
     var rev = bumpRev_();
     return { ok: true, item: updated, rev: rev };
@@ -330,7 +329,7 @@ function handleUpsertSchedule_(ss, payload, user) {
   var created = {
     id: sanitizeText_(item.id || '', 64) || generateId_(),
     day: clampDay_(item.day || 1),
-    time: sanitizeText_(item.time || '10:00', 10) || '10:00',
+    time: formatSheetTime_(item.time || '10:00') || '10:00',
     category: sanitizeText_(item.category || 'tour', 20) || 'tour',
     status: item.status === 'candidate' ? 'candidate' : 'confirmed',
     title: sanitizeText_(item.title || '', 100),
@@ -346,7 +345,9 @@ function handleUpsertSchedule_(ss, payload, user) {
     return { ok: false, error: 'VALIDATION_ERROR', message: '일정 제목을 입력해 주세요.' };
   }
 
-  sheet.appendRow(scheduleToRow_(created));
+  var nextRow = sheet.getLastRow() + 1;
+  setPlainTextFormat_(sheet, nextRow, 3);
+  sheet.getRange(nextRow, 1, 1, HEADERS.Schedule.length).setValues([scheduleToRow_(created)]);
   var newRev = bumpRev_();
   return { ok: true, item: created, rev: newRev };
 }
@@ -641,7 +642,12 @@ function readMeta_(ss) {
   for (var i = 1; i < values.length; i++) {
     var k = String(values[i][0] || '');
     if (!k) continue;
-    map[k] = values[i][1] !== undefined && values[i][1] !== null ? String(values[i][1]) : '';
+    var rawVal = values[i][1];
+    if (k === 'startDate') {
+      map[k] = formatSheetDate_(rawVal);
+    } else {
+      map[k] = rawVal !== undefined && rawVal !== null ? String(rawVal) : '';
+    }
     var uAt = String(values[i][2] || '');
     if (uAt && uAt >= latestUpdatedAt) {
       latestUpdatedAt = uAt;
@@ -698,7 +704,7 @@ function rowToSchedule_(row) {
   return {
     id: String(row[0] || ''),
     day: clampDay_(row[1]),
-    time: String(row[2] || '10:00'),
+    time: formatSheetTime_(row[2]) || '10:00',
     category: String(row[3] || 'etc'),
     status: String(row[4] || 'confirmed') === 'candidate' ? 'candidate' : 'confirmed',
     title: String(row[5] || ''),
@@ -709,6 +715,84 @@ function rowToSchedule_(row) {
     updatedAt: String(row[10] || ''),
     updatedBy: String(row[11] || '')
   };
+}
+
+function setPlainTextFormat_(sheet, rowIndex, colIndex) {
+  try {
+    var range = sheet.getRange(rowIndex, colIndex, 1, 1);
+    if (range && range.setNumberFormat) {
+      range.setNumberFormat('@');
+    }
+  } catch (e) {
+    // 테스트 환경 무시
+  }
+}
+
+function getScriptTimeZone_() {
+  try {
+    if (typeof Session !== 'undefined' && Session.getScriptTimeZone) {
+      return Session.getScriptTimeZone();
+    }
+  } catch (e) {}
+  return 'Asia/Seoul';
+}
+
+function formatSheetTime_(val) {
+  if (val === undefined || val === null || val === '') return '';
+  if (Object.prototype.toString.call(val) === '[object Date]' && !isNaN(val.getTime())) {
+    if (typeof Utilities !== 'undefined' && Utilities.formatDate) {
+      return Utilities.formatDate(val, getScriptTimeZone_(), 'HH:mm');
+    }
+    var hh = String(val.getHours());
+    var mm = String(val.getMinutes());
+    return (hh.length < 2 ? '0' + hh : hh) + ':' + (mm.length < 2 ? '0' + mm : mm);
+  }
+  var s = String(val).trim().replace(/^'/, '');
+  if (!s) return '';
+  var simple = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (simple) {
+    var h = Number(simple[1]);
+    var m = Number(simple[2]);
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+    }
+  }
+  var dateStr = s.match(/\b\d{4}\s+(\d{1,2}):(\d{2})(?::\d{2})?\s*(?:GMT|UTC)/i);
+  if (dateStr) {
+    var dh = Number(dateStr[1]);
+    var dm = Number(dateStr[2]);
+    if (dh >= 0 && dh <= 23 && dm >= 0 && dm <= 59) {
+      return (dh < 10 ? '0' : '') + dh + ':' + (dm < 10 ? '0' : '') + dm;
+    }
+  }
+  return s;
+}
+
+function formatSheetDate_(val) {
+  if (val === undefined || val === null || val === '') return '';
+  if (Object.prototype.toString.call(val) === '[object Date]' && !isNaN(val.getTime())) {
+    if (typeof Utilities !== 'undefined' && Utilities.formatDate) {
+      return Utilities.formatDate(val, getScriptTimeZone_(), 'yyyy-MM-dd');
+    }
+    var y = val.getFullYear();
+    var mo = val.getMonth() + 1;
+    var d = val.getDate();
+    return y + '-' + (mo < 10 ? '0' : '') + mo + '-' + (d < 10 ? '0' : '') + d;
+  }
+  var s = String(val).trim().replace(/^'/, '');
+  var simple = s.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})$/);
+  if (simple) {
+    return simple[1] + '-' + (Number(simple[2]) < 10 ? '0' : '') + Number(simple[2]) + '-' + (Number(simple[3]) < 10 ? '0' : '') + Number(simple[3]);
+  }
+  var months = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  var jsDate = s.match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\s+(\d{4})\b/i);
+  if (jsDate) {
+    var mNum = months[jsDate[1].toLowerCase()];
+    if (mNum) {
+      return jsDate[3] + '-' + (mNum < 10 ? '0' : '') + mNum + '-' + (Number(jsDate[2]) < 10 ? '0' : '') + Number(jsDate[2]);
+    }
+  }
+  return s;
 }
 
 function scheduleToRow_(item) {

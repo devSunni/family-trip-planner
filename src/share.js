@@ -76,3 +76,85 @@ export function escapeHtml(str) {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
+
+/**
+ * 문자열에서 첫 번째 유효한 http(s) URL만 안전하게 추출
+ */
+export function extractFirstUrl(raw) {
+  const s = String(raw === undefined || raw === null ? '' : raw).trim();
+  if (!s) return '';
+  const m = s.match(/https?:\/\/[^\s<>"'`]+/i);
+  if (!m) return '';
+  return m[0].replace(/[),.;]+$/, '');
+}
+
+/**
+ * 네이버지도 / 카카오맵 / 티맵 등 공유 문구를 자동 파싱
+ * 예:
+ * [네이버지도]
+ * 황리단길 공영주차장
+ * 경북 경주시 사정동 175-2
+ * https://naver.me/GkIB1j1N
+ */
+export function parseMapShareText(rawText) {
+  const raw = String(rawText === undefined || rawText === null ? '' : rawText).replace(/\r\n?/g, '\n').trim();
+  if (!raw) {
+    return { isMapShare: false, provider: '', placeName: '', address: '', mapUrl: '' };
+  }
+
+  const headerRegex = /^\[(네이버지도|카카오맵|카카오지도|티맵|TMAP|구글지도|지도)\]\s*/i;
+  const hasHeader = headerRegex.test(raw);
+  const mapUrl = extractFirstUrl(raw);
+  const hasUrl = Boolean(mapUrl);
+
+  let provider = '';
+  if (/naver\.me|map\.naver\.com|\[네이버지도\]/i.test(raw)) {
+    provider = 'naver';
+  } else if (/kko\.to|map\.kakao\.com|place\.map\.kakao\.com|\[카카오맵\]|\[카카오지도\]/i.test(raw)) {
+    provider = 'kakao';
+  } else if (/tmap|\[티맵\]/i.test(raw)) {
+    provider = 'tmap';
+  } else if (hasUrl) {
+    provider = 'web';
+  }
+
+  if (!hasHeader && !hasUrl) {
+    return { isMapShare: false, provider: '', placeName: '', address: '', mapUrl: '' };
+  }
+
+  // URL과 헤더 태그를 제거해 장소명·주소 후보 줄 추출
+  const lines = raw
+    .split('\n')
+    .map((line) => line.replace(headerRegex, '').replace(/https?:\/\/[^\s<>"'`]+/gi, '').trim())
+    .filter(Boolean);
+
+  let placeName = '';
+  let address = '';
+  if (lines.length >= 1) {
+    placeName = lines[0];
+  }
+  if (lines.length >= 2) {
+    address = lines.slice(1).join(' ');
+  }
+
+  return {
+    isMapShare: true,
+    provider,
+    placeName,
+    address,
+    mapUrl
+  };
+}
+
+/**
+ * 메모에 주소를 중복 없이 자연스럽게 추가
+ */
+export function mergeAddressIntoMemo(currentMemo, address) {
+  const cleanAddr = String(address || '').trim();
+  const cleanMemo = String(currentMemo || '').trim();
+  if (!cleanAddr) return cleanMemo;
+  if (cleanMemo.includes(cleanAddr)) return cleanMemo;
+  const addrLine = `주소: ${cleanAddr}`;
+  return cleanMemo ? `${cleanMemo}\n${addrLine}` : addrLine;
+}
+

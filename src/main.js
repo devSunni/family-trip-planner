@@ -2,9 +2,9 @@
  * 앱 진입점 (부트스트랩, 이벤트 위임, 가시성 기반 실시간 동기화, Code.gs 로드 & 복사)
  */
 
-import { TripStore } from './store.js?v=3';
-import { DEFAULT_API_URL } from './constants.js?v=3';
-import { buildShareLink, isValidAppsScriptUrl } from './share.js?v=3';
+import { TripStore } from './store.js?v=4';
+import { DEFAULT_API_URL, normalizeTime, normalizeDate, buildScheduleDraftFromPlace } from './constants.js?v=4';
+import { buildShareLink, isValidAppsScriptUrl, parseMapShareText, extractFirstUrl, mergeAddressIntoMemo } from './share.js?v=4';
 import {
   renderApp,
   renderScheduleModal,
@@ -16,7 +16,7 @@ import {
   renderConflictModal,
   renderPinPromptModal,
   showToast
-} from './ui.js?v=3';
+} from './ui.js?v=4';
 
 const store = new TripStore();
 const appRoot = document.getElementById('app');
@@ -47,16 +47,26 @@ async function loadCodeGsSource() {
 }
 
 function render() {
-  // 체크리스트 빠른 입력창 포커스 유지: 입력 중일 때 불필요한 포커스 끊김 방지
+  // 체크리스트 빠른 입력창 / 장소 검색창 포커스 유지
   const activeEl = document.activeElement;
+  const isPlaceSearch = activeEl?.matches?.('[data-action-input="place-search"]');
   const activeForm = activeEl?.closest?.('[data-form="quick-checklist"], [data-form="inline-nickname"]');
-  const savedInputValue = activeForm ? activeEl.value : null;
+  const savedInputValue = isPlaceSearch ? activeEl.value : (activeForm ? activeEl.value : null);
   const savedInputName = activeForm ? activeEl.name : null;
   const savedFormType = activeForm ? activeForm.getAttribute('data-form') : null;
+  const savedSelStart = isPlaceSearch ? activeEl.selectionStart : null;
 
   appRoot.innerHTML = renderApp(store.state, { codeGsText, codeGsLoaded });
 
-  if (savedFormType && savedInputName) {
+  if (isPlaceSearch) {
+    const restoredSearch = appRoot.querySelector('[data-action-input="place-search"]');
+    if (restoredSearch) {
+      restoredSearch.focus();
+      if (typeof savedSelStart === 'number') {
+        restoredSearch.setSelectionRange(savedSelStart, savedSelStart);
+      }
+    }
+  } else if (savedFormType && savedInputName) {
     const restored = appRoot.querySelector(`[data-form="${savedFormType}"] [name="${savedInputName}"]`);
     if (restored && savedInputValue !== null) {
       restored.value = savedInputValue;
@@ -105,6 +115,44 @@ async function copyToClipboard(text, successMsg) {
   } catch {
     showToast('복사에 실패했어요. 직접 선택해서 복사해 주세요.', 'error');
   }
+}
+
+function applyMapShareToForm(form, rawText, { clearPasteBox = true } = {}) {
+  const parsed = parseMapShareText(rawText);
+  if (!parsed.isMapShare) return false;
+
+  const isRestaurant = form.getAttribute('data-form') === 'save-restaurant';
+  const placeInput = form.querySelector(isRestaurant ? 'input[name="name"]' : 'input[name="place"]');
+  const mapInput = form.querySelector('input[name="mapUrl"]');
+  const memoInput = form.querySelector('textarea[name="memo"]');
+  const pasteBox = form.querySelector('[data-map-paste-box="1"]');
+  const statusEl = form.querySelector('[data-map-paste-status="1"]');
+
+  const filledParts = [];
+  if (parsed.placeName && placeInput) {
+    placeInput.value = parsed.placeName;
+    filledParts.push(isRestaurant ? '식당 이름' : '장소');
+  }
+  if (parsed.address && memoInput) {
+    memoInput.value = mergeAddressIntoMemo(memoInput.value, parsed.address);
+    filledParts.push('주소');
+  }
+  if (parsed.mapUrl && mapInput) {
+    mapInput.value = parsed.mapUrl;
+    filledParts.push('링크');
+  }
+
+  if (clearPasteBox && pasteBox) {
+    pasteBox.value = '';
+  }
+
+  const label = filledParts.length > 0 ? filledParts.join('·') : '지도 정보';
+  if (statusEl) {
+    statusEl.textContent = `✅ ${label} 자동 입력 완료!`;
+    statusEl.classList.add('is-visible');
+  }
+  showToast(`✅ ${label} 자동 입력 완료!`, 'success');
+  return true;
 }
 
 /* ===========================
@@ -157,6 +205,11 @@ document.addEventListener('click', async (event) => {
 
     case 'sort-restaurants': {
       store.setUI({ restaurantSort: actionEl.getAttribute('data-sort') });
+      break;
+    }
+
+    case 'toggle-unscheduled-only': {
+      store.setUI({ onlyUnscheduled: !store.state.ui.onlyUnscheduled });
       break;
     }
 
@@ -268,10 +321,10 @@ document.addEventListener('click', async (event) => {
 
     case 'delete-restaurant': {
       const id = actionEl.getAttribute('data-id');
-      if (!confirm('이 식당 후보를 삭제할까요?')) return;
+      if (!confirm('이 장소를 삭제할까요?')) return;
       closeModal();
       const res = await store.deleteRestaurant(id);
-      if (res?.ok) showToast('식당 후보를 삭제했어요.', 'success');
+      if (res?.ok) showToast('장소를 삭제했어요.', 'success');
       else showToast(res?.message || '삭제에 실패했어요.', 'error');
       break;
     }
@@ -279,7 +332,11 @@ document.addEventListener('click', async (event) => {
     case 'open-promote-modal': {
       const id = actionEl.getAttribute('data-id');
       const rest = store.state.data.restaurants.find((r) => r.id === id);
-      if (rest) openModal(renderPromoteModal(rest));
+      if (rest) {
+        const defaultDay = store.state.ui.dayFilter === 'all' ? 1 : Number(store.state.ui.dayFilter) || 1;
+        const draft = buildScheduleDraftFromPlace(rest, defaultDay);
+        openModal(renderScheduleModal(draft, draft.day));
+      }
       break;
     }
 
@@ -316,6 +373,30 @@ document.addEventListener('click', async (event) => {
 
     case 'toggle-tag-chip': {
       actionEl.classList.toggle('selected');
+      break;
+    }
+
+    case 'paste-map-clipboard': {
+      const form = actionEl.closest('form[data-form]');
+      if (!form) break;
+      try {
+        if (!navigator.clipboard || !navigator.clipboard.readText) {
+          throw new Error('NO_CLIPBOARD_API');
+        }
+        const text = await navigator.clipboard.readText();
+        if (!text || !text.trim()) {
+          showToast('클립보드가 비어 있어요. 지도 앱에서 먼저 주소를 복사해 주세요.', 'error');
+          break;
+        }
+        const ok = applyMapShareToForm(form, text);
+        if (!ok) {
+          showToast('지도 공유 문구나 URL을 찾지 못했어요. 아래 칸에 직접 붙여넣어 보세요.', 'error');
+        }
+      } catch {
+        const pasteBox = form.querySelector('[data-map-paste-box="1"]');
+        if (pasteBox) pasteBox.focus();
+        showToast('브라우저 권한상 바로 읽을 수 없어요. 아래 입력칸을 길게 눌러 붙여넣기 해 주세요!', 'default');
+      }
       break;
     }
 
@@ -425,7 +506,7 @@ document.addEventListener('submit', async (event) => {
     case 'save-meta': {
       const meta = {
         title: String(fd.get('title') || '').trim() || '우리 가족 2박 3일 여행',
-        startDate: String(fd.get('startDate') || '').trim(),
+        startDate: normalizeDate(fd.get('startDate')),
         notice: String(fd.get('notice') || '').trim()
       };
       closeModal();
@@ -439,16 +520,25 @@ document.addEventListener('submit', async (event) => {
       const id = String(fd.get('id') || '').trim();
       const versionStr = String(fd.get('version') || '').trim();
       const expectedVersion = id && versionStr ? Number(versionStr) : undefined;
+      let place = String(fd.get('place') || '').trim();
+      let rawMap = String(fd.get('mapUrl') || '').trim();
+      let memo = String(fd.get('memo') || '').trim();
+      const parsedFallback = parseMapShareText(rawMap);
+      if (parsedFallback.isMapShare) {
+        if (!place && parsedFallback.placeName) place = parsedFallback.placeName;
+        if (parsedFallback.address) memo = mergeAddressIntoMemo(memo, parsedFallback.address);
+        rawMap = parsedFallback.mapUrl;
+      }
       const item = {
         id: id || undefined,
         day: Number(fd.get('day')) || 1,
-        time: String(fd.get('time') || '10:00'),
+        time: normalizeTime(fd.get('time')) || '10:00',
         category: String(fd.get('category') || 'tour'),
         status: String(fd.get('status') || 'confirmed'),
         title: String(fd.get('title') || '').trim(),
-        place: String(fd.get('place') || '').trim(),
-        mapUrl: String(fd.get('mapUrl') || '').trim(),
-        memo: String(fd.get('memo') || '').trim()
+        place,
+        mapUrl: extractFirstUrl(rawMap),
+        memo
       };
       if (!item.title) {
         showToast('일정 제목을 입력해 주세요.', 'error');
@@ -480,19 +570,29 @@ document.addEventListener('submit', async (event) => {
         .filter(Boolean);
       const tags = Array.from(new Set([...selectedChips, ...extraRaw]));
 
+      let name = String(fd.get('name') || '').trim();
+      let rawMap = String(fd.get('mapUrl') || '').trim();
+      let memo = String(fd.get('memo') || '').trim();
+      const parsedFallback = parseMapShareText(rawMap);
+      if (parsedFallback.isMapShare) {
+        if (!name && parsedFallback.placeName) name = parsedFallback.placeName;
+        if (parsedFallback.address) memo = mergeAddressIntoMemo(memo, parsedFallback.address);
+        rawMap = parsedFallback.mapUrl;
+      }
+
       const item = {
         id: id || undefined,
-        slot: String(fd.get('slot') || 'd1_lunch'),
-        name: String(fd.get('name') || '').trim(),
+        slot: String(fd.get('slot') || 'place_food'),
+        name,
         menu: String(fd.get('menu') || '').trim(),
         price: String(fd.get('price') || '').trim(),
         tags,
-        mapUrl: String(fd.get('mapUrl') || '').trim(),
-        memo: String(fd.get('memo') || '').trim(),
+        mapUrl: extractFirstUrl(rawMap),
+        memo,
         autoVote: !id && fd.get('autoVote') === 'on'
       };
       if (!item.name) {
-        showToast('식당 이름을 입력해 주세요.', 'error');
+        showToast('장소 이름을 입력해 주세요.', 'error');
         return;
       }
       closeModal();
@@ -501,7 +601,7 @@ document.addEventListener('submit', async (event) => {
         pendingConflict = { entity: 'restaurant', latestItem: res.latestItem, myDraft: item };
         openModal(renderConflictModal(pendingConflict));
       } else if (res?.ok) {
-        showToast(id ? '식당 정보를 수정했어요!' : '식당 후보를 추가했어요!', 'success');
+        showToast(id ? '장소 정보를 수정했어요!' : '새 장소를 추가했어요!', 'success');
       } else {
         showToast(res?.message || '저장에 실패했어요.', 'error');
       }
@@ -611,6 +711,47 @@ document.addEventListener('submit', async (event) => {
         openModal(renderPinPromptModal(res?.message || '비밀번호가 일치하지 않습니다.'));
       }
       break;
+    }
+  }
+});
+
+// 지도 공유 문구 자동 파싱 (전용 붙여넣기 박스 + 장소/식당/지도 링크 입력칸 모두 지원)
+document.addEventListener('paste', (event) => {
+  const target = event.target;
+  if (!target || !(target.matches('[data-map-paste-box="1"], [data-map-smart-field]'))) return;
+  const form = target.closest('form[data-form]');
+  if (!form) return;
+  const text = event.clipboardData?.getData('text') || '';
+  if (!text) return;
+
+  const parsed = parseMapShareText(text);
+  if (!parsed.isMapShare) return;
+
+  // 순수 URL만 지도 링크 칸에 붙여넣은 경우는 자연스럽게 URL만 입력되도록 허용하되 상태 안내 표시
+  event.preventDefault();
+  applyMapShareToForm(form, text, { clearPasteBox: true });
+});
+
+document.addEventListener('input', (event) => {
+  const target = event.target;
+  if (!target) return;
+
+  if (target.matches('[data-action-input="place-search"]')) {
+    store.setUI({ placeSearch: target.value });
+    return;
+  }
+
+  if (!target.matches('[data-map-paste-box="1"], [data-map-smart-field="url"]')) return;
+  const form = target.closest('form[data-form]');
+  if (!form) return;
+  const val = target.value || '';
+  if (!val.trim()) return;
+
+  // 멀티라인 또는 [네이버지도]/[카카오맵] 헤더가 들어온 경우 즉시 자동 분리
+  if (target.matches('[data-map-paste-box="1"]') || /\n|\[네이버지도\]|\[카카오맵\]/i.test(val)) {
+    const parsed = parseMapShareText(val);
+    if (parsed.isMapShare && (parsed.mapUrl || parsed.placeName)) {
+      applyMapShareToForm(form, val, { clearPasteBox: true });
     }
   }
 });

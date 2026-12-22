@@ -436,3 +436,22 @@ test('식당 후보를 1클릭으로 확정 일정에 반영(promoteRestaurantTo
   assert.equal(timeoutRes.retryable, true);
   assert.equal(timeoutRes.error, 'LOCK_TIMEOUT');
 });
+
+test('Code.gs: Google Sheets Date 객체/문자열 시간과 startDate를 HH:MM / YYYY-MM-DD로 안전하게 변환', () => {
+  const env = createAppsScriptSandbox();
+  const savedMeta = env.callPost({
+    action: 'saveMeta',
+    user: '아빠',
+    meta: { title: '경주 가족 여행', startDate: 'Fri Dec 25 2026 00:00:00 GMT+0900 (한국 표준시)' }
+  });
+  assert.equal(savedMeta.ok, true);
+  assert.equal(savedMeta.meta.startDate, '2026-12-25');
+
+  const savedSch = env.callPost({
+    action: 'upsertSchedule',
+    user: '아빠',
+    item: { day: 1, time: 'Sat Dec 30 1899 17:00:00 GMT+0827 (한국 표준시)', title: '보문갈비 석식' }
+  });
+  assert.equal(savedSch.ok, true);
+  assert.equal(savedSch.item.time, '17:00');
+});

@@ -2,9 +2,9 @@
  * 중앙 상태 스토어 + 5초 실시간 폴링 + 낙관적 UI(Optimistic Updates) + 충돌 처리
  */
 
-import { AppsScriptClient, LocalDemoClient } from './api.js?v=3';
-import { DEFAULT_USER_NAME, DEFAULT_API_URL } from './constants.js?v=3';
-import { STORAGE_KEYS, parseShareHash, isValidAppsScriptUrl } from './share.js?v=3';
+import { AppsScriptClient, LocalDemoClient } from './api.js?v=4';
+import { DEFAULT_USER_NAME, DEFAULT_API_URL, normalizeTime, normalizeDate } from './constants.js?v=4';
+import { STORAGE_KEYS, parseShareHash, isValidAppsScriptUrl, extractFirstUrl } from './share.js?v=4';
 
 export const POLL_INTERVAL_MS = 5000;
 
@@ -51,8 +51,10 @@ export class TripStore {
       ui: {
         activeTab: 'schedule', // 'schedule' | 'restaurants' | 'checklist' | 'setup'
         dayFilter: 'all', // 'all' | 1 | 2 | 3
-        slotFilter: 'all',
-        restaurantSort: 'votes', // 'votes' | 'latest'
+        slotFilter: 'all', // 'all' | 'place_food' | 'place_cafe' | 'place_tour' | 'place_stay' | 'place_etc'
+        restaurantSort: 'votes', // 'votes' | 'category' | 'latest'
+        placeSearch: '',
+        onlyUnscheduled: false,
         checklistFilter: 'all'
       }
     };
@@ -366,7 +368,7 @@ export class TripStore {
       })
     );
     if (res && res.ok) {
-      this.state.data = { ...this.state.data, meta: res.meta };
+      this.state.data = { ...this.state.data, meta: normalizeMeta(res.meta) };
       this.state.pinProtected = Boolean(res.pinProtected);
       if (pinChanged) {
         this.setPin(meta.pin || '');
@@ -572,30 +574,60 @@ export class TripStore {
   }
 
   _mergeItem(collection, item) {
+    const normalizedItem = collection === 'schedule'
+      ? normalizeScheduleItem(item)
+      : collection === 'restaurants'
+        ? normalizeRestaurantItem(item)
+        : item;
     const list = [...(this.state.data[collection] || [])];
-    const idx = list.findIndex((x) => x.id === item.id);
+    const idx = list.findIndex((x) => x.id === normalizedItem.id);
     if (idx >= 0) {
-      list[idx] = item;
+      list[idx] = normalizedItem;
     } else {
-      list.push(item);
+      list.push(normalizedItem);
     }
     this.state.data = { ...this.state.data, [collection]: list };
     this.emit();
   }
 }
 
+function normalizeMeta(rawMeta) {
+  const m = rawMeta || {};
+  return {
+    title: m.title || '우리 가족 2박 3일 여행',
+    startDate: normalizeDate(m.startDate),
+    notice: m.notice || '',
+    updatedAt: m.updatedAt || '',
+    updatedBy: m.updatedBy || ''
+  };
+}
+
+function normalizeScheduleItem(item) {
+  if (!item) return item;
+  return {
+    ...item,
+    day: Number(item.day) || 1,
+    time: normalizeTime(item.time) || '10:00',
+    mapUrl: extractFirstUrl(item.mapUrl || '')
+  };
+}
+
+function normalizeRestaurantItem(item) {
+  if (!item) return item;
+  return {
+    ...item,
+    mapUrl: extractFirstUrl(item.mapUrl || ''),
+    tags: Array.isArray(item.tags) ? item.tags : [],
+    votes: Array.isArray(item.votes) ? item.votes : []
+  };
+}
+
 function normalizeData(raw) {
   const d = raw || {};
   return {
-    meta: {
-      title: (d.meta && d.meta.title) || '우리 가족 2박 3일 여행',
-      startDate: (d.meta && d.meta.startDate) || '',
-      notice: (d.meta && d.meta.notice) || '',
-      updatedAt: (d.meta && d.meta.updatedAt) || '',
-      updatedBy: (d.meta && d.meta.updatedBy) || ''
-    },
-    schedule: Array.isArray(d.schedule) ? d.schedule : [],
-    restaurants: Array.isArray(d.restaurants) ? d.restaurants : [],
+    meta: normalizeMeta(d.meta),
+    schedule: Array.isArray(d.schedule) ? d.schedule.map(normalizeScheduleItem) : [],
+    restaurants: Array.isArray(d.restaurants) ? d.restaurants.map(normalizeRestaurantItem) : [],
     checklist: Array.isArray(d.checklist) ? d.checklist : []
   };
 }

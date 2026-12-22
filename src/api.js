@@ -4,8 +4,8 @@
  * 2) LocalDemoClient — 시트 미연결 시 로컬 체험 모드 (localStorage 기반, 동일한 API 계약)
  */
 
-import { createInitialData, getSlotMeta, DEFAULT_USER_NAME } from './constants.js?v=3';
-import { STORAGE_KEYS } from './share.js?v=3';
+import { createInitialData, getSlotMeta, DEFAULT_USER_NAME, normalizeTime, normalizeDate } from './constants.js?v=4';
+import { STORAGE_KEYS, extractFirstUrl } from './share.js?v=4';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -232,7 +232,7 @@ export class LocalDemoClient {
     data.meta = {
       ...data.meta,
       title: (meta.title || '').trim() || '우리 가족 2박 3일 여행',
-      startDate: meta.startDate !== undefined ? meta.startDate : data.meta.startDate,
+      startDate: meta.startDate !== undefined ? normalizeDate(meta.startDate) : normalizeDate(data.meta.startDate),
       notice: meta.notice !== undefined ? meta.notice : data.meta.notice,
       updatedAt: now,
       updatedBy: user || DEFAULT_USER_NAME
@@ -252,12 +252,12 @@ export class LocalDemoClient {
       const updated = {
         ...existing,
         day: Number(item.day ?? existing.day) || 1,
-        time: (item.time ?? existing.time) || '10:00',
+        time: normalizeTime(item.time ?? existing.time) || '10:00',
         category: item.category ?? existing.category ?? 'etc',
         status: item.status ?? existing.status ?? 'confirmed',
         title: (item.title ?? existing.title).trim(),
         place: (item.place ?? existing.place ?? '').trim(),
-        mapUrl: (item.mapUrl ?? existing.mapUrl ?? '').trim(),
+        mapUrl: extractFirstUrl(item.mapUrl ?? existing.mapUrl ?? ''),
         memo: (item.memo ?? existing.memo ?? '').trim(),
         version: (existing.version || 1) + 1,
         updatedAt: now,
@@ -271,12 +271,12 @@ export class LocalDemoClient {
     const created = {
       id: item.id || generateClientId('sch'),
       day: Number(item.day) || 1,
-      time: item.time || '10:00',
+      time: normalizeTime(item.time) || '10:00',
       category: item.category || 'tour',
       status: item.status === 'candidate' ? 'candidate' : 'confirmed',
       title: (item.title || '').trim(),
       place: (item.place || '').trim(),
-      mapUrl: (item.mapUrl || '').trim(),
+      mapUrl: extractFirstUrl(item.mapUrl || ''),
       memo: (item.memo || '').trim(),
       version: 1,
       updatedAt: now,
