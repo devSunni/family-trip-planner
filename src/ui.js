@@ -26,8 +26,8 @@ import {
   isDirectKakaoUrl,
   buildNaverMapUrl,
   buildKakaoMapUrl
-} from './constants.js?v=7';
-import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=7';
+} from './constants.js?v=8';
+import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=8';
 
 /**
  * Apple SF Symbols 스타일 미니멀 인라인 SVG 아이콘

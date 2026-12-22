@@ -2,9 +2,9 @@
  * 앱 진입점 (부트스트랩, 이벤트 위임, 가시성 기반 실시간 동기화, Code.gs 로드 & 복사)
  */
 
-import { TripStore } from './store.js?v=7';
-import { DEFAULT_API_URL, normalizeTime, normalizeDate, buildScheduleDraftFromPlace, getPlaceCategoryMeta } from './constants.js?v=7';
-import { STORAGE_KEYS, buildShareLink, isValidAppsScriptUrl, parseMapShareText, inferPlaceCategory, extractFirstUrl, mergeAddressIntoMemo } from './share.js?v=7';
+import { TripStore } from './store.js?v=8';
+import { DEFAULT_API_URL, normalizeTime, normalizeDate, buildScheduleDraftFromPlace, getPlaceCategoryMeta } from './constants.js?v=8';
+import { STORAGE_KEYS, buildShareLink, isValidAppsScriptUrl, parseMapShareText, inferPlaceCategory, extractFirstUrl, mergeAddressIntoMemo } from './share.js?v=8';
 import {
   renderApp,
   renderPlacesResults,
@@ -17,7 +17,7 @@ import {
   renderConflictModal,
   renderPinPromptModal,
   showToast
-} from './ui.js?v=7';
+} from './ui.js?v=8';
 
 const store = new TripStore();
 const appRoot = document.getElementById('app');

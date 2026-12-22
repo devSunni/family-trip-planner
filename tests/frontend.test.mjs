@@ -353,9 +353,19 @@ test('UI 라벨 일관성 및 Smart Paste 모달 마크업 검증: 장소 용어
 
   const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.ok(!indexHtml.includes('식당 투표'), 'index.html에 "식당 투표" 문구가 없어야 함');
-  assert.match(indexHtml, /styles\.css\?v=7/);
-  assert.match(indexHtml, /src\/main\.js\?v=7/);
+  assert.match(indexHtml, /styles\.css\?v=8/);
+  assert.match(indexHtml, /src\/main\.js\?v=8/);
   assert.match(indexHtml, /theme-color" content="#F2F2F7"/);
+
+  const codeGs = readFileSync(new URL('../apps-script/Code.gs', import.meta.url), 'utf8');
+  assert.ok(!codeGs.includes('식당 투표'), '설정 탭에 노출되는 Code.gs에도 오래된 "식당 투표" 문구가 없어야 함');
+  assert.ok(!codeGs.includes('식당 추가'), 'Code.gs에 오래된 "식당 추가" 문구가 없어야 함');
+
+  const stylesCss = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  assert.match(stylesCss, /\.setup-card\s*\{[^}]*min-width:\s*0;/s, 'CSS Grid 내부 .setup-card는 코드 블록 가로 넘침 방지를 위해 min-width: 0을 가져야 함');
+  assert.match(stylesCss, /\.code-pre\s*\{[^}]*max-width:\s*100%;/s, '.code-pre는 부모 너비를 넘지 않도록 max-width: 100%를 가져야 함');
+  assert.match(stylesCss, /\.day-column\s*\{[^}]*min-width:\s*0;/s, '.day-column은 Grid 가로 넘침 방지를 위해 min-width: 0을 가져야 함');
+  assert.match(stylesCss, /\.restaurant-card\s*\{[^}]*min-width:\s*0;/s, '.restaurant-card는 Grid 가로 넘침 방지를 위해 min-width: 0을 가져야 함');
 
   store.stopPolling();
 });

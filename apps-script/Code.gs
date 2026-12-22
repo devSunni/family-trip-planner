@@ -5,7 +5,7 @@
  * 1. 모든 쓰기 작업은 LockService.getScriptLock().waitLock(20000)으로 직렬화
  * 2. 전체 덮어쓰기 금지 — UUID 기준 행 단위(row-level) 원자적 삽입/수정/삭제
  * 3. version 기반 낙관적 동시성 제어(expectedVersion 불일치 시 충돌 반환)
- * 4. 식당 투표(toggleVote)는 락 내부에서 해당 행의 votes JSON만 원자적 토글
+ * 4. 장소 투표(toggleVote)는 락 내부에서 해당 행의 votes JSON만 원자적 토글
  * 5. rev 카운터(PropertiesService)로 변경 없을 때 시트 읽기 생략(고속 폴링)
  * 6. CacheService 기반 실시간 접속자(최근 30초) 표시
  * 7. 선택적 가족 비밀번호(PIN) 인증 지원
@@ -16,7 +16,7 @@
  * 3. [배포] > [새 배포] > 유형: [웹 앱]
  *    - 다음 사용자 권한으로 실행: 나(본인 계정)
  *    - 액세스 권한이 있는 사용자: 모든 사용자
- * 4. 생성된 웹 앱 URL(/exec)을 앱의 [시트 연동] 탭에 붙여넣기
+ * 4. 생성된 웹 앱 URL(/exec)을 앱의 [설정] 탭에 붙여넣기
  */
 
 var SHEET_META = 'Meta';
