@@ -12,8 +12,8 @@ import {
   clampTripDays,
   normalizeTime,
   normalizeDate
-} from './constants.js?v=11';
-import { STORAGE_KEYS, extractFirstUrl, normalizeTripId } from './share.js?v=11';
+} from './constants.js?v=12';
+import { STORAGE_KEYS, extractFirstUrl, normalizeTripId } from './share.js?v=12';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));

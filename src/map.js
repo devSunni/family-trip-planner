@@ -18,8 +18,8 @@ import {
   buildNaverMapUrl,
   buildKakaoMapUrl,
   buildGoogleMapUrl
-} from './constants.js?v=11';
-import { escapeHtml, extractFirstUrl, getTripCacheKey } from './share.js?v=11';
+} from './constants.js?v=12';
+import { escapeHtml, extractFirstUrl, getTripCacheKey } from './share.js?v=12';
 import {
   GEOCODE_CACHE_KEY,
   isKoreanCoord,
@@ -27,14 +27,14 @@ import {
   geocodePlace,
   buildDayRoutePolylines,
   extractAddressFromMemo
-} from './map-coords.js?v=11';
+} from './map-coords.js?v=12';
 
 const VWORLD_TILE_URL = 'https://xdworld.vworld.kr/2d/Base/service/{z}/{x}/{y}.png';
 const VWORLD_ATTRIBUTION = '&copy; <a href="https://www.vworld.kr" target="_blank" rel="noopener">VWorld</a>';
-const CARTO_VOYAGER_URL = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
-const CARTO_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OSM</a> &copy; <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>';
-const OSM_FALLBACK_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+export const GLOBAL_PRIMARY_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
+export const GLOBAL_FALLBACK_TILE_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
+const ESRI_ATTRIBUTION = 'Tiles &copy; Esri';
 
 export function shouldUseGlobalBasemap(lat, lng) {
   return !isKoreanCoord(Number(lat), Number(lng));
@@ -254,9 +254,9 @@ export class PlacesMapController {
     this.canvasEl = null;
     this.rootEl = null;
     this.tileLayer = null;
-    this.basemapMode = 'vworld'; // 'vworld' | 'carto' | 'osm'
+    this.basemapMode = 'vworld'; // 'vworld' | 'osm' | 'esri'
     this.vworldFailed = false;
-    this.cartoFailed = false;
+    this.osmFailed = false;
     this.cacheKey = GEOCODE_CACHE_KEY;
     this.markersById = new Map();
     this.routeLayerGroup = null;
@@ -321,9 +321,9 @@ export class PlacesMapController {
     L.control.zoom({ position: 'bottomright' }).addTo(this.map);
 
     this.vworldFailed = false;
-    this.cartoFailed = false;
+    this.osmFailed = false;
     this.basemapMode = '';
-    this._attachBaseTileLayer(L, shouldUseGlobalBasemap(initCenter[0], initCenter[1]) ? 'carto' : 'vworld');
+    this._attachBaseTileLayer(L, shouldUseGlobalBasemap(initCenter[0], initCenter[1]) ? 'osm' : 'vworld');
 
     this.routeLayerGroup = L.layerGroup().addTo(this.map);
 
@@ -362,7 +362,7 @@ export class PlacesMapController {
     if (!this.map || !window.L) return;
     const c = this.map.getCenter();
     const needsGlobal = shouldUseGlobalBasemap(c.lat, c.lng) || this.vworldFailed;
-    const desired = needsGlobal ? (this.cartoFailed ? 'osm' : 'carto') : 'vworld';
+    const desired = needsGlobal ? (this.osmFailed ? 'esri' : 'osm') : 'vworld';
     if (desired !== this.basemapMode) {
       this._attachBaseTileLayer(window.L, desired);
     }
@@ -391,27 +391,26 @@ export class PlacesMapController {
         tileErrorCount += 1;
         if (this.basemapMode === 'vworld' && tileLoadCount === 0 && tileErrorCount >= 4 && this.map) {
           this.vworldFailed = true;
-          this._attachBaseTileLayer(L, this.cartoFailed ? 'osm' : 'carto');
+          this._attachBaseTileLayer(L, this.osmFailed ? 'esri' : 'osm');
         }
       });
-    } else if (mode === 'carto') {
-      layer = L.tileLayer(CARTO_VOYAGER_URL, {
-        subdomains: 'abcd',
+    } else if (mode === 'osm') {
+      layer = L.tileLayer(GLOBAL_PRIMARY_TILE_URL, {
         maxZoom: 19,
-        attribution: CARTO_ATTRIBUTION
+        attribution: OSM_ATTRIBUTION
       });
       layer.on('tileload', () => { tileLoadCount += 1; });
       layer.on('tileerror', () => {
         tileErrorCount += 1;
-        if (this.basemapMode === 'carto' && tileLoadCount === 0 && tileErrorCount >= 4 && this.map) {
-          this.cartoFailed = true;
-          this._attachBaseTileLayer(L, 'osm');
+        if (this.basemapMode === 'osm' && tileLoadCount === 0 && tileErrorCount >= 4 && this.map) {
+          this.osmFailed = true;
+          this._attachBaseTileLayer(L, 'esri');
         }
       });
     } else {
-      layer = L.tileLayer(OSM_FALLBACK_URL, {
+      layer = L.tileLayer(GLOBAL_FALLBACK_TILE_URL, {
         maxZoom: 19,
-        attribution: OSM_ATTRIBUTION
+        attribution: ESRI_ATTRIBUTION
       });
     }
 

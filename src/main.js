@@ -2,7 +2,7 @@
  * 앱 진입점 (부트스트랩, 이벤트 위임, Apple 뒤로가기, 스크롤 컴팩트 헤더, 실시간 동기화)
  */
 
-import { TripStore, resolveBackNavigation } from './store.js?v=11';
+import { TripStore, resolveBackNavigation } from './store.js?v=12';
 import {
   DEFAULT_API_URL,
   DEFAULT_TRIP_DAYS,
@@ -13,7 +13,7 @@ import {
   normalizeDate,
   buildScheduleDraftFromPlace,
   getPlaceCategoryMeta
-} from './constants.js?v=11';
+} from './constants.js?v=12';
 import {
   STORAGE_KEYS,
   buildShareLink,
@@ -23,7 +23,7 @@ import {
   inferPlaceCategory,
   extractFirstUrl,
   mergeAddressIntoMemo
-} from './share.js?v=11';
+} from './share.js?v=12';
 import {
   renderApp,
   renderPlacesResults,
@@ -37,8 +37,8 @@ import {
   renderConflictModal,
   renderPinPromptModal,
   showToast
-} from './ui.js?v=11';
-import { PlacesMapController } from './map.js?v=11';
+} from './ui.js?v=12';
+import { PlacesMapController } from './map.js?v=12';
 
 const store = new TripStore();
 const appRoot = document.getElementById('app');
@@ -56,6 +56,7 @@ let pendingDeferredRender = false;
 let navDepth = 0;
 let programmaticPopPending = false;
 let programmaticPopTimer = null;
+let pendingUrlAfterPop = '';
 
 const placesMap = new PlacesMapController({
   onPreviewChange: () => {
@@ -103,6 +104,11 @@ function reconcileHistoryDepth() {
     clearTimeout(programmaticPopTimer);
     programmaticPopTimer = setTimeout(() => {
       programmaticPopPending = false;
+      if (pendingUrlAfterPop) {
+        const targetUrl = pendingUrlAfterPop;
+        pendingUrlAfterPop = '';
+        replaceUrlPreservingHistory(targetUrl);
+      }
     }, 450);
     try {
       history.go(-delta);
@@ -113,6 +119,9 @@ function reconcileHistoryDepth() {
 }
 
 function replaceUrlPreservingHistory(nextUrl) {
+  if (programmaticPopPending) {
+    pendingUrlAfterPop = nextUrl;
+  }
   try {
     history.replaceState(history.state || { ftpNav: true, depth: navDepth }, '', nextUrl);
   } catch {
@@ -595,6 +604,11 @@ window.addEventListener('popstate', () => {
   if (programmaticPopPending) {
     programmaticPopPending = false;
     clearTimeout(programmaticPopTimer);
+    if (pendingUrlAfterPop) {
+      const targetUrl = pendingUrlAfterPop;
+      pendingUrlAfterPop = '';
+      replaceUrlPreservingHistory(targetUrl);
+    }
     return;
   }
 
@@ -725,10 +739,15 @@ document.addEventListener('click', async (event) => {
       const id = actionEl.getAttribute('data-id');
       if (!id) break;
       switchPlaceView('map', { focusPlaceId: id });
-      const region = document.getElementById('places-results-region');
-      if (region) {
-        region.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }
+      requestAnimationFrame(() => {
+        const frame = document.querySelector('.places-map-frame') || document.getElementById('places-results-region');
+        if (frame) {
+          frame.scrollIntoView({
+            behavior: 'smooth',
+            block: window.innerWidth < 768 ? 'end' : 'nearest'
+          });
+        }
+      });
       break;
     }
 
@@ -848,9 +867,9 @@ document.addEventListener('click', async (event) => {
           store.state.defaultApiUrl || DEFAULT_API_URL,
           store.state.tripId || ''
         );
-        replaceUrlPreservingHistory(nextUrl);
         showToast('선택한 여행으로 전환했어요.', 'success');
         switchTab('schedule');
+        replaceUrlPreservingHistory(nextUrl);
       } else if (res?.pinRequired) {
         openModal(renderPinPromptModal(res.message), { pushHistory: false });
       } else {
@@ -1351,9 +1370,9 @@ document.addEventListener('submit', async (event) => {
           store.state.defaultApiUrl || DEFAULT_API_URL,
           store.state.tripId || ''
         );
-        replaceUrlPreservingHistory(nextUrl);
         showToast(`'${label}' 여행을 분리 연결했어요.`, 'success');
         switchTab('schedule');
+        replaceUrlPreservingHistory(nextUrl);
       } else if (res?.pinRequired) {
         openModal(renderPinPromptModal(res.message), { pushHistory: false });
       } else {
@@ -1373,14 +1392,12 @@ document.addEventListener('submit', async (event) => {
       const res = await store.connectRemote(apiUrl, pin);
       if (res?.ok) {
         const isDefault = Boolean(store.state.defaultApiUrl && apiUrl === store.state.defaultApiUrl);
-        if (isDefault) {
-          replaceUrlPreservingHistory(window.location.pathname + window.location.search);
-        } else {
-          const shareHash = `#api=${encodeURIComponent(apiUrl)}`;
-          replaceUrlPreservingHistory(window.location.pathname + window.location.search + shareHash);
-        }
+        const nextUrl = isDefault
+          ? window.location.pathname + window.location.search
+          : window.location.pathname + window.location.search + `#api=${encodeURIComponent(apiUrl)}`;
         showToast('구글 시트 연결 완료. 실시간 동기화가 시작됩니다.', 'success');
         switchTab('schedule');
+        replaceUrlPreservingHistory(nextUrl);
       } else if (res?.pinRequired) {
         openModal(renderPinPromptModal(res.message), { pushHistory: false });
       } else {
@@ -1482,7 +1499,7 @@ document.addEventListener('input', (event) => {
   const val = target.value || '';
   if (!val.trim()) return;
 
-  if (target.matches('[data-map-paste-box="1"]') || /\n|\[네이버지도\]|\[카카오맵\]|\[구글지도\]|\[구글맵\]|maps\.app\.goo\.gl|google\.com\/maps/i.test(val)) {
+  if (target.matches('[data-map-paste-box="1"]') || /\n|\[네이버\s*지도\]|\[카카오\s*맵\]|\[카카오\s*지도\]|\[구글\s*지도\]|\[구글\s*맵\]|maps\.app\.goo\.gl|google\.com\/maps/i.test(val)) {
     const parsed = parseMapShareText(val);
     if (parsed.isMapShare && (parsed.mapUrl || parsed.placeName)) {
       applyMapShareToForm(form, val, { clearPasteBox: true });

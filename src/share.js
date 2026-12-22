@@ -156,17 +156,17 @@ export function parseMapShareText(rawText) {
     return { isMapShare: false, provider: '', placeName: '', address: '', mapUrl: '' };
   }
 
-  const headerRegex = /^\[(네이버지도|카카오맵|카카오지도|구글지도|구글맵|Google Maps|티맵|TMAP|지도)\]\s*/i;
+  const headerRegex = /^\[(네이버\s*지도|카카오\s*맵|카카오\s*지도|구글\s*지도|구글\s*맵|Google\s*Maps|티맵|TMAP|지도)\]\s*/i;
   const hasHeader = headerRegex.test(raw);
   const mapUrl = extractFirstUrl(raw);
   const hasUrl = Boolean(mapUrl);
 
   let provider = '';
-  if (/naver\.me|map\.naver\.com|\[네이버지도\]/i.test(raw)) {
+  if (/naver\.me|map\.naver\.com|\[네이버\s*지도\]/i.test(raw)) {
     provider = 'naver';
-  } else if (/kko\.to|map\.kakao\.com|place\.map\.kakao\.com|\[카카오맵\]|\[카카오지도\]/i.test(raw)) {
+  } else if (/kko\.to|map\.kakao\.com|place\.map\.kakao\.com|\[카카오\s*맵\]|\[카카오\s*지도\]/i.test(raw)) {
     provider = 'kakao';
-  } else if (/maps\.app\.goo\.gl|goo\.gl\/maps|google\.com\/maps|maps\.google\.com|\[구글지도\]|\[구글맵\]|\[Google Maps\]/i.test(raw)) {
+  } else if (/maps\.app\.goo\.gl|goo\.gl\/maps|google\.com\/maps|maps\.google\.com|\[구글\s*지도\]|\[구글\s*맵\]|\[Google\s*Maps\]/i.test(raw)) {
     provider = 'google';
   } else if (/tmap|\[티맵\]/i.test(raw)) {
     provider = 'tmap';

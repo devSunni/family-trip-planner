@@ -63,7 +63,12 @@ import {
   resolvePlaceCoordsSync,
   buildDayRoutePolylines
 } from '../src/map-coords.js';
-import { renderMapPreviewCard, shouldUseGlobalBasemap } from '../src/map.js';
+import {
+  renderMapPreviewCard,
+  shouldUseGlobalBasemap,
+  GLOBAL_PRIMARY_TILE_URL,
+  GLOBAL_FALLBACK_TILE_URL
+} from '../src/map.js';
 
 test('가족 공유 링크: 기본 시트는 짧은 주소 반환, 커스텀 시트는 #api=... 인코딩(PIN 미포함)', () => {
   const customApiUrl = 'https://script.google.com/macros/s/AKfycbx12345/exec';
@@ -144,6 +149,13 @@ https://kko.to/abcDEF123`;
   assert.equal(parsedKakao.placeName, '보문갈비');
   assert.equal(parsedKakao.address, '경북 경주시 보문로 123');
   assert.equal(parsedKakao.mapUrl, 'https://kko.to/abcDEF123');
+
+  // 띄어쓰기가 포함된 모바일 앱 공유 헤더([네이버 지도], [카카오 맵], [구글 지도]) 파싱
+  const spacedNaver = parseMapShareText(`[네이버 지도]\n보문뜰\n경북 경주시 경감로 142-3\nhttps://naver.me/Gabc1234`);
+  assert.equal(spacedNaver.isMapShare, true);
+  assert.equal(spacedNaver.provider, 'naver');
+  assert.equal(spacedNaver.placeName, '보문뜰');
+  assert.equal(spacedNaver.address, '경북 경주시 경감로 142-3');
 
   // 한 줄 결합 형식
   const singleLine = parseMapShareText('[네이버지도] 황리단길 공영주차장 https://naver.me/GkIB1j1N');
@@ -388,9 +400,10 @@ test('UI 라벨 일관성 및 Smart Paste 모달 마크업 검증: 장소 용어
 
   const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.ok(!indexHtml.includes('식당 투표'), 'index.html에 "식당 투표" 문구가 없어야 함');
-  assert.match(indexHtml, /styles\.css\?v=11/);
-  assert.match(indexHtml, /src\/main\.js\?v=11/);
-  assert.match(indexHtml, /icon-180\.png\?v=11/);
+  assert.match(indexHtml, /styles\.css\?v=12/);
+  assert.match(indexHtml, /src\/main\.js\?v=12/);
+  assert.match(indexHtml, /icon-180\.png\?v=12/);
+  assert.ok(!indexHtml.includes('</script></script>'), 'index.html에 중복 </script> 닫는 태그가 없어야 함');
   assert.match(indexHtml, /leaflet@1\.9\.4|leaflet\/1\.9\.4/);
   assert.match(indexHtml, /theme-color" content="#F7F7F8"/);
 
@@ -1043,11 +1056,18 @@ test('구글맵 지원 & 해외여행 대응: URL 생성, 공유 문구 파싱, 
   assert.equal(urlCoords.lng, 135.5262013);
   assert.equal(urlCoords.source, 'url');
 
-  // 4) 한국 vs 해외 글로벌 타일 판별
+  // 4) 한국 vs 해외 글로벌 타일 판별 및 키 불필요 글로벌 타일(OSM + Esri 폴백, CARTO API-KEY 차단 미사용) 검증
   assert.equal(isKoreanCoord(35.8365, 129.245), true);
   assert.equal(shouldUseGlobalBasemap(35.8365, 129.245), false); // 경주 -> VWorld
-  assert.equal(shouldUseGlobalBasemap(35.6895, 139.6917), true);  // 도쿄 -> CartoDB Voyager
-  assert.equal(shouldUseGlobalBasemap(48.8584, 2.2945), true);    // 파리 -> CartoDB Voyager
+  assert.equal(shouldUseGlobalBasemap(35.6895, 139.6917), true);  // 도쿄 -> OSM / Esri
+  assert.equal(shouldUseGlobalBasemap(48.8584, 2.2945), true);    // 파리 -> OSM / Esri
+  assert.match(GLOBAL_PRIMARY_TILE_URL, /tile\.openstreetmap\.org/);
+  assert.match(GLOBAL_FALLBACK_TILE_URL, /arcgisonline\.com/);
+  assert.ok(!GLOBAL_PRIMARY_TILE_URL.includes('cartocdn.com'), 'CARTO API-KEY 차단 타일을 기본 글로벌 타일로 사용하면 안 됨');
+
+  // 모바일 지도 프리뷰 카드 5개 버튼 한 줄 유지(줄바꿈 방지) 검증
+  const stylesCss = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  assert.match(stylesCss, /\.map-preview-actions\s*\{[^}]*flex-wrap:\s*nowrap/s);
 
   // 5) 해외 주소/장소명 글로벌 지오코딩 쿼리 (countrycodes=kr 제한 없이 글로벌 검색)
   const enQueries = buildGeocodeQueries({ name: 'Eiffel Tower', memo: 'Address: Champ de Mars, Paris' });

@@ -2,7 +2,7 @@
  * 중앙 상태 스토어 + 5초 실시간 폴링 + 0ms 낙관적 UI(Optimistic Updates) + Stale Poll 역전 차단 + 충돌 처리
  */
 
-import { AppsScriptClient, LocalDemoClient } from './api.js?v=11';
+import { AppsScriptClient, LocalDemoClient } from './api.js?v=12';
 import {
   DEFAULT_USER_NAME,
   DEFAULT_API_URL,
@@ -14,14 +14,14 @@ import {
   encodeScheduleMemoWithDay,
   normalizeTime,
   normalizeDate
-} from './constants.js?v=11';
+} from './constants.js?v=12';
 import {
   STORAGE_KEYS,
   parseShareHashParams,
   isValidAppsScriptUrl,
   extractFirstUrl,
   normalizeTripId
-} from './share.js?v=11';
+} from './share.js?v=12';
 
 export const POLL_INTERVAL_MS = 5000;
 
