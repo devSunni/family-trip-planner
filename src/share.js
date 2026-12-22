@@ -3,7 +3,7 @@
  * 보안 원칙: 공유 링크 해시(#api=... / #trip=...)에는 절대 PIN을 포함하지 않음!
  */
 
-import { isFirebaseUrl } from './constants.js?v=16';
+import { isFirebaseUrl } from './constants.js?v=17';
 
 export { isFirebaseUrl };
 
@@ -14,6 +14,7 @@ export const STORAGE_KEYS = {
   USER_NAME: 'ftp_user_name_v1',
   USER_PICKED: 'ftp_user_picked_v1',
   PIN: 'ftp_pin_v1',
+  ADMIN_MODE: 'jtravel_admin_v1',
   DEMO_DATA: 'ftp_demo_data_v2',
   MAP_AUTO_ADD: 'ftp_map_auto_add_v1'
 };
@@ -124,6 +125,48 @@ export function parseShareHashParams(hashString) {
  */
 export function parseShareHash(hashString) {
   return parseShareHashParams(hashString).apiUrl;
+}
+
+/**
+ * URL 해시(#admin, #trip=...&admin=1) 또는 쿼리(?admin=1)에서 관리자 진입 단축키 감지
+ */
+export function hasAdminUrlTrigger(hashString = '', searchString = '') {
+  const checkRaw = (raw) => {
+    const clean = String(raw || '').replace(/^[#?]/, '').trim();
+    if (!clean) return false;
+    if (clean.toLowerCase() === 'admin') return true;
+    const params = new URLSearchParams(clean);
+    if (!params.has('admin')) return false;
+    const val = String(params.get('admin') || '').trim().toLowerCase();
+    return val !== '0' && val !== 'false';
+  };
+  return checkRaw(hashString) || checkRaw(searchString);
+}
+
+/**
+ * URL에서 admin 파라미터만 깔끔하게 제거 (api/trip 등 나머지 파라미터는 유지)
+ */
+export function stripAdminFromUrl(urlString) {
+  const raw = String(urlString || '');
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    u.searchParams.delete('admin');
+    const rawHash = u.hash.replace(/^#/, '');
+    if (rawHash) {
+      if (rawHash.toLowerCase() === 'admin') {
+        u.hash = '';
+      } else {
+        const hp = new URLSearchParams(rawHash);
+        hp.delete('admin');
+        const nextHash = hp.toString();
+        u.hash = nextHash ? `#${nextHash}` : '';
+      }
+    }
+    return u.toString();
+  } catch {
+    return raw.split('#')[0];
+  }
 }
 
 /**

@@ -2,7 +2,7 @@
  * 앱 진입점 (부트스트랩, 이벤트 위임, Apple 뒤로가기, 스크롤 컴팩트 헤더, 실시간 동기화)
  */
 
-import { TripStore, resolveBackNavigation } from './store.js?v=16';
+import { TripStore, resolveBackNavigation } from './store.js?v=17';
 import {
   APP_NAME,
   DEFAULT_API_URL,
@@ -14,8 +14,9 @@ import {
   normalizeTime,
   normalizeDate,
   buildScheduleDraftFromPlace,
-  getPlaceCategoryMeta
-} from './constants.js?v=16';
+  getPlaceCategoryMeta,
+  createMultiTapDetector
+} from './constants.js?v=17';
 import {
   STORAGE_KEYS,
   buildShareLink,
@@ -24,8 +25,10 @@ import {
   parseMapShareText,
   inferPlaceCategory,
   extractFirstUrl,
-  mergeAddressIntoMemo
-} from './share.js?v=16';
+  mergeAddressIntoMemo,
+  hasAdminUrlTrigger,
+  stripAdminFromUrl
+} from './share.js?v=17';
 import {
   renderApp,
   renderPlacesResults,
@@ -38,9 +41,10 @@ import {
   renderNicknameModal,
   renderConflictModal,
   renderPinPromptModal,
+  renderAdminUnlockModal,
   showToast
-} from './ui.js?v=16';
-import { PlacesMapController } from './map.js?v=16';
+} from './ui.js?v=17';
+import { PlacesMapController } from './map.js?v=17';
 
 const store = new TripStore();
 const appRoot = document.getElementById('app');
@@ -53,6 +57,7 @@ let currentModalOpen = false;
 let lastRenderedHtml = '';
 let isComposing = false;
 let pendingDeferredRender = false;
+const adminTitleTapDetector = createMultiTapDetector({ requiredTaps: 5, windowMs: 2500 });
 
 // Apple 스타일 뒤로가기 히스토리 상태 동기화 (종료 확인 팝업 없음)
 let navDepth = 0;
@@ -455,7 +460,8 @@ function switchPlaceView(view, { fromPopstate = false, focusPlaceId = '' } = {})
 }
 
 function switchTab(tab, { fromPopstate = false } = {}) {
-  if (store.state.ui.activeTab === tab) {
+  const safeTab = tab === 'setup' && !store.state.isAdmin ? 'schedule' : tab;
+  if (store.state.ui.activeTab === safeTab) {
     document.body.classList.remove('header-compact');
     window.scrollTo({ top: 0, behavior: 'smooth' });
     return;
@@ -466,8 +472,8 @@ function switchTab(tab, { fromPopstate = false } = {}) {
   }
 
   document.body.classList.remove('header-compact');
-  store.setUI({ activeTab: tab });
-  if (tab === 'setup' && !codeGsLoaded) {
+  store.setUI({ activeTab: safeTab });
+  if (safeTab === 'setup' && !codeGsLoaded) {
     loadCodeGsSource();
   }
   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -475,6 +481,23 @@ function switchTab(tab, { fromPopstate = false } = {}) {
   if (!fromPopstate) {
     reconcileHistoryDepth();
   }
+}
+
+function handleAdminEntryTrigger({ fromUrl = false } = {}) {
+  if (fromUrl) {
+    const cleanedUrl = stripAdminFromUrl(window.location.href);
+    if (cleanedUrl && cleanedUrl !== window.location.href) {
+      replaceUrlPreservingHistory(cleanedUrl);
+    }
+  }
+  if (store.state.isAdmin) {
+    switchTab('setup');
+    return;
+  }
+  if (store.state.pinRequired) {
+    return;
+  }
+  openModal(renderAdminUnlockModal('', { remember: true }));
 }
 
 function triggerVotePopAnimation(placeId) {
@@ -845,6 +868,27 @@ document.addEventListener('click', async (event) => {
 
     case 'open-meta-modal': {
       openModal(renderMetaModal(store.state.data.meta));
+      break;
+    }
+
+    case 'admin-title-tap': {
+      if (adminTitleTapDetector.tap()) {
+        handleAdminEntryTrigger({ fromUrl: false });
+      }
+      break;
+    }
+
+    case 'open-admin-modal': {
+      handleAdminEntryTrigger({ fromUrl: false });
+      break;
+    }
+
+    case 'exit-admin-mode': {
+      store.exitAdmin();
+      document.body.classList.remove('header-compact');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      reconcileHistoryDepth();
+      showToast('관리자 모드를 종료했어요', 'default');
       break;
     }
 
@@ -1441,6 +1485,36 @@ document.addEventListener('submit', async (event) => {
       break;
     }
 
+    case 'unlock-admin': {
+      const inputPin = String(fd.get('adminPin') || '').trim();
+      const remember = fd.get('rememberAdmin') === 'on';
+      const res = store.unlockAdmin(inputPin, { remember });
+      if (res.ok) {
+        closeModal();
+        switchTab('setup');
+        showToast('관리자 모드가 켜졌습니다', 'success');
+      } else {
+        openModal(renderAdminUnlockModal(res.message, { remember }), { pushHistory: false });
+      }
+      break;
+    }
+
+    case 'update-admin-pin': {
+      const newAdminPin = String(fd.get('newAdminPin') || '').trim();
+      const inputEl = form.querySelector('input[name="newAdminPin"]');
+      const res = await store.updateAdminPin(newAdminPin);
+      if (res?.ok) {
+        if (inputEl) inputEl.value = '';
+        showToast(
+          newAdminPin ? '관리자 암호를 변경했어요.' : '관리자 암호를 기본값으로 복원했어요.',
+          'success'
+        );
+      } else {
+        showToast(res?.message || '관리자 암호 변경에 실패했어요.', 'error');
+      }
+      break;
+    }
+
     case 'submit-pin': {
       const pin = String(fd.get('pin') || '').trim();
       store.setPin(pin);
@@ -1620,20 +1694,29 @@ document.addEventListener('toggle', (event) => {
 }, true);
 
 window.addEventListener('hashchange', async () => {
+  const adminRequested = hasAdminUrlTrigger(window.location.hash, window.location.search);
   if (store.applyShareHash(window.location.hash)) {
     placesMap.resetForTripSwitch();
     await store.syncNow({ forceFull: true });
     store.startPolling();
     showToast('공유된 가족 여행에 자동 연결되었어요.', 'success');
   }
+  if (adminRequested) {
+    handleAdminEntryTrigger({ fromUrl: true });
+  }
 });
 
 // 초기 부트스트랩 (6번 요구사항: 새 실행 시 항상 홈 탭 'schedule'에서 시작)
+const initialHash = window.location.hash;
+const initialAdminRequested = hasAdminUrlTrigger(initialHash, window.location.search);
 initHistoryBase();
 store.subscribe(render);
 render();
-store.init(window.location.hash).then(() => {
-  if (store.state.ui.activeTab === 'setup') {
+if (initialAdminRequested) {
+  handleAdminEntryTrigger({ fromUrl: true });
+}
+store.init(initialHash).then(() => {
+  if (store.state.isAdmin && store.state.ui.activeTab === 'setup') {
     loadCodeGsSource();
   }
 });

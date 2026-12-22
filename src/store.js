@@ -2,7 +2,7 @@
  * 중앙 상태 스토어 + Firebase 0.2초 SSE 실시간 푸시 / Apps Script 5초 폴링 + 0ms 낙관적 UI + 충돌 처리
  */
 
-import { FirebaseRealtimeClient, AppsScriptClient, LocalDemoClient } from './api.js?v=16';
+import { FirebaseRealtimeClient, AppsScriptClient, LocalDemoClient } from './api.js?v=17';
 import {
   APP_NAME,
   DEFAULT_USER_NAME,
@@ -17,15 +17,16 @@ import {
   parseScheduleMemoAndDay,
   encodeScheduleMemoWithDay,
   normalizeTime,
-  normalizeDate
-} from './constants.js?v=16';
+  normalizeDate,
+  verifyAdminPin
+} from './constants.js?v=17';
 import {
   STORAGE_KEYS,
   parseShareHashParams,
   isValidBackendUrl,
   extractFirstUrl,
   normalizeTripId
-} from './share.js?v=16';
+} from './share.js?v=17';
 
 export const POLL_INTERVAL_MS = 5000;
 export const FIREBASE_FALLBACK_POLL_MS = 15000;
@@ -81,6 +82,7 @@ export class TripStore {
   constructor({ storage, sessionStorage, fetchImpl, eventSourceImpl, defaultApiUrl = DEFAULT_API_URL } = {}) {
     this.storage = storage || (typeof localStorage !== 'undefined' ? localStorage : createMemoryStorage());
     this.sessionStorage = sessionStorage;
+    this._sessionStorage = sessionStorage || (typeof globalThis.sessionStorage !== 'undefined' ? globalThis.sessionStorage : createMemoryStorage());
     this.fetchImpl = fetchImpl;
     this.eventSourceImpl = eventSourceImpl;
     this.demoClient = new LocalDemoClient(this.storage);
@@ -111,6 +113,7 @@ export class TripStore {
     const savedName = this.storage.getItem(STORAGE_KEYS.USER_NAME) || '';
     const userPicked = this.storage.getItem(STORAGE_KEYS.USER_PICKED) === '1';
     const savedPin = this.storage.getItem(STORAGE_KEYS.PIN) || '';
+    const savedAdmin = this._readAdminFlag();
     const savedTrips = this._loadSavedTrips(fallbackUrl, savedUrl, savedTripId);
 
     this.demoClient.setTripId(savedTripId);
@@ -124,6 +127,7 @@ export class TripStore {
       savedTrips,
       defaultApiUrl: fallbackUrl,
       isDefaultSheet: Boolean(savedUrl && fallbackUrl && normalizeUrlForCompare(savedUrl) === fallbackUrl && !savedTripId),
+      isAdmin: savedAdmin,
       pin: savedPin,
       pinProtected: false,
       pinRequired: false,
@@ -136,7 +140,7 @@ export class TripStore {
       lastSyncedAt: null,
       errorMessage: '',
       data: {
-        meta: { title: APP_NAME, startDate: '', days: DEFAULT_TRIP_DAYS, notice: '' },
+        meta: { title: APP_NAME, startDate: '', days: DEFAULT_TRIP_DAYS, notice: '', adminPin: '' },
         schedule: [],
         restaurants: [],
         checklist: []
@@ -318,10 +322,74 @@ export class TripStore {
   }
 
   setUI(patch, { silent = false } = {}) {
-    this.state.ui = { ...this.state.ui, ...patch };
+    const nextPatch = { ...patch };
+    if (nextPatch.activeTab === 'setup' && !this.state.isAdmin) {
+      nextPatch.activeTab = 'schedule';
+    }
+    this.state.ui = { ...this.state.ui, ...nextPatch };
     if (!silent) {
       this.emit();
     }
+  }
+
+  _readAdminFlag() {
+    try {
+      if (this.storage?.getItem(STORAGE_KEYS.ADMIN_MODE) === '1') return true;
+    } catch {
+      // ignore storage access errors
+    }
+    try {
+      if (this._sessionStorage?.getItem(STORAGE_KEYS.ADMIN_MODE) === '1') return true;
+    } catch {
+      // ignore storage access errors
+    }
+    return false;
+  }
+
+  checkAdminPin(inputPin) {
+    return verifyAdminPin(inputPin, this.state.data?.meta);
+  }
+
+  unlockAdmin(inputPin, { remember = true } = {}) {
+    if (!this.checkAdminPin(inputPin)) {
+      return { ok: false, message: '관리자 암호가 올바르지 않아요.' };
+    }
+    this.state.isAdmin = true;
+    try {
+      if (remember) {
+        this.storage?.setItem(STORAGE_KEYS.ADMIN_MODE, '1');
+        this._sessionStorage?.removeItem(STORAGE_KEYS.ADMIN_MODE);
+      } else {
+        this.storage?.removeItem(STORAGE_KEYS.ADMIN_MODE);
+        this._sessionStorage?.setItem(STORAGE_KEYS.ADMIN_MODE, '1');
+      }
+    } catch {
+      // ignore storage quota/privacy errors
+    }
+    this.emit();
+    return { ok: true };
+  }
+
+  exitAdmin() {
+    this.state.isAdmin = false;
+    try {
+      this.storage?.removeItem(STORAGE_KEYS.ADMIN_MODE);
+    } catch {
+      // ignore
+    }
+    try {
+      this._sessionStorage?.removeItem(STORAGE_KEYS.ADMIN_MODE);
+    } catch {
+      // ignore
+    }
+    this.state.ui = { ...this.state.ui, activeTab: 'schedule' };
+    this.emit();
+    return { ok: true };
+  }
+
+  updateAdminPin(newPin) {
+    const cleanPin = String(newPin === undefined || newPin === null ? '' : newPin).trim();
+    return this.saveMeta({ adminPin: cleanPin }, { adminPinChanged: true });
   }
 
   setUserName(name, { hideBar = true } = {}) {
@@ -970,9 +1038,16 @@ export class TripStore {
     }
   }
 
-  async saveMeta(meta, { pinChanged = false } = {}) {
+  async saveMeta(meta, { pinChanged = false, adminPinChanged = false } = {}) {
     const prevMeta = { ...(this.state.data.meta || {}) };
     const prevPinProtected = this.state.pinProtected;
+
+    const isPinOnly =
+      (pinChanged || adminPinChanged) &&
+      meta?.title === undefined &&
+      meta?.startDate === undefined &&
+      meta?.days === undefined &&
+      meta?.notice === undefined;
 
     const nextDays = clampTripDays(
       meta && meta.days !== undefined ? meta.days : (prevMeta.days ?? DEFAULT_TRIP_DAYS)
@@ -982,11 +1057,13 @@ export class TripStore {
       ? visibleNotice
       : encodeMetaNoticeWithDays(visibleNotice, nextDays);
 
-    const wireMeta = {
-      ...meta,
-      ...(meta && (meta.days !== undefined || !pinChanged) ? { days: nextDays } : {}),
-      ...(meta && (meta.notice !== undefined || !pinChanged) ? { notice: wireNotice } : {})
-    };
+    const wireMeta = isPinOnly
+      ? { ...meta }
+      : {
+          ...meta,
+          days: nextDays,
+          notice: wireNotice
+        };
 
     const optimisticMeta = normalizeMeta({
       ...prevMeta,
@@ -995,7 +1072,7 @@ export class TripStore {
       updatedAt: new Date().toISOString()
     });
     this.state.data = { ...this.state.data, meta: optimisticMeta };
-    if (this.state.ui.dayFilter !== 'all' && Number(this.state.ui.dayFilter) > nextDays) {
+    if (!isPinOnly && this.state.ui.dayFilter !== 'all' && Number(this.state.ui.dayFilter) > nextDays) {
       this.state.ui = { ...this.state.ui, dayFilter: 'all' };
     }
     if (pinChanged) {
@@ -1006,6 +1083,7 @@ export class TripStore {
       () => this.client.saveMeta({
         meta: wireMeta,
         pinChanged,
+        adminPinChanged,
         user: this.state.userName,
         pin: this.state.pin
       }),
@@ -1013,6 +1091,14 @@ export class TripStore {
         onSuccess: (res) => {
           if (res.meta) {
             this.state.data = { ...this.state.data, meta: normalizeMeta(res.meta) };
+          } else if (adminPinChanged) {
+            this.state.data = {
+              ...this.state.data,
+              meta: normalizeMeta({
+                ...this.state.data.meta,
+                adminPin: String(meta?.adminPin || '').trim()
+              })
+            };
           }
           if (res.pinProtected !== undefined) {
             this.state.pinProtected = Boolean(res.pinProtected);
@@ -1426,6 +1512,7 @@ function normalizeMeta(rawMeta) {
     startDate: normalizeDate(m.startDate),
     days: parsed.days,
     notice: parsed.notice,
+    adminPin: String(m.adminPin || '').trim(),
     updatedAt: m.updatedAt || '',
     updatedBy: m.updatedBy || ''
   };

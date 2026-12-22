@@ -18,8 +18,8 @@ import {
   buildNaverMapUrl,
   buildKakaoMapUrl,
   buildGoogleMapUrl
-} from './constants.js?v=16';
-import { escapeHtml, extractFirstUrl, getTripCacheKey } from './share.js?v=16';
+} from './constants.js?v=17';
+import { escapeHtml, extractFirstUrl, getTripCacheKey } from './share.js?v=17';
 import {
   GEOCODE_CACHE_KEY,
   isKoreanCoord,
@@ -27,7 +27,7 @@ import {
   geocodePlace,
   buildDayRoutePolylines,
   extractAddressFromMemo
-} from './map-coords.js?v=16';
+} from './map-coords.js?v=17';
 
 const VWORLD_TILE_URL = 'https://xdworld.vworld.kr/2d/Base/service/{z}/{x}/{y}.png';
 const VWORLD_ATTRIBUTION = '&copy; <a href="https://www.vworld.kr" target="_blank" rel="noopener">VWorld</a>';

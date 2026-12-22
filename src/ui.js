@@ -37,8 +37,8 @@ import {
   buildNaverMapUrl,
   buildKakaoMapUrl,
   buildGoogleMapUrl
-} from './constants.js?v=16';
-import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=16';
+} from './constants.js?v=17';
+import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=17';
 
 /**
  * Apple SF Symbols × Threads 스타일 미니멀 모노크롬 SVG 아웃라인 아이콘
@@ -72,6 +72,8 @@ export function sfIcon(name, size = 20, { filled = false } = {}) {
       return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="${filled ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78Z"/></svg>`;
     case 'trash':
       return `<svg ${s}><path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 13a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-13"/><path d="M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></svg>`;
+    case 'lock':
+      return `<svg ${s}><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg>`;
     default:
       return '';
   }
@@ -101,6 +103,8 @@ function getEffectiveTripDays(data) {
 
 export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {}) {
   const { data, ui, mode, backendType, userName, showNicknameBar, activeUsers, syncStatus, pinProtected } = state;
+  const isAdmin = Boolean(state.isAdmin);
+  const effectiveTab = ui.activeTab === 'setup' && !isAdmin ? 'schedule' : ui.activeTab;
   const meta = data.meta || {};
   const tripDays = clampTripDays(meta.days ?? DEFAULT_TRIP_DAYS);
   const title = meta.title || APP_NAME;
@@ -117,10 +121,10 @@ export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {})
       <div class="header-inner">
         <div class="header-row-top">
           <div class="trip-title-wrap">
-            <button type="button" class="trip-title-btn" data-action="open-meta-modal" title="여행 제목·날짜·공지 수정">
-              <h1 class="trip-title">${escapeHtml(title)}</h1>
-              <span class="trip-edit-chip" aria-hidden="true">${sfIcon('edit', 13)}</span>
-            </button>
+            <div class="trip-title-group">
+              <h1 class="trip-title" data-action="admin-title-tap" data-testid="trip-title-heading">${escapeHtml(title)}</h1>
+              <button type="button" class="trip-edit-chip" data-action="open-meta-modal" title="여행 제목·날짜·공지 수정" aria-label="여행 제목·날짜·공지 수정">${sfIcon('edit', 13)}</button>
+            </div>
           </div>
           <div class="header-actions">
             <button type="button" class="icon-btn user-pill" data-action="open-nickname-modal" title="내 별명 바꾸기">
@@ -171,9 +175,15 @@ export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {})
           <div>
             <strong>체험 모드 (내 기기에만 저장됨)</strong> — Firebase 또는 구글 시트를 연결하면 로그인 없이 가족이 실시간 공유됩니다.
           </div>
-          <button type="button" class="btn btn-sm btn-primary" data-action="switch-tab" data-tab="setup">
-            연결 설정
-          </button>
+          ${isAdmin ? `
+            <button type="button" class="btn btn-sm btn-primary" data-action="switch-tab" data-tab="setup">
+              연결 설정
+            </button>
+          ` : `
+            <button type="button" class="btn btn-sm btn-primary" data-action="open-admin-modal">
+              관리자 설정
+            </button>
+          `}
         </div>
       ` : ''}
       ${meta.notice ? `
@@ -189,34 +199,36 @@ export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {})
 
     <nav class="desktop-tabs" aria-label="주요 메뉴">
       <div class="desktop-tabs-track">
-        <button type="button" class="desktop-tab-btn ${ui.activeTab === 'schedule' ? 'active' : ''}" data-action="switch-tab" data-tab="schedule">
+        <button type="button" class="desktop-tab-btn ${effectiveTab === 'schedule' ? 'active' : ''}" data-action="switch-tab" data-tab="schedule">
           <span>일정</span> <span class="tab-count">${scheduleCount}</span>
         </button>
-        <button type="button" class="desktop-tab-btn ${ui.activeTab === 'restaurants' ? 'active' : ''}" data-action="switch-tab" data-tab="restaurants">
+        <button type="button" class="desktop-tab-btn ${effectiveTab === 'restaurants' ? 'active' : ''}" data-action="switch-tab" data-tab="restaurants">
           <span>장소</span> <span class="tab-count">${restCount}</span>
         </button>
-        <button type="button" class="desktop-tab-btn ${ui.activeTab === 'checklist' ? 'active' : ''}" data-action="switch-tab" data-tab="checklist">
+        <button type="button" class="desktop-tab-btn ${effectiveTab === 'checklist' ? 'active' : ''}" data-action="switch-tab" data-tab="checklist">
           <span>메모</span> <span class="tab-count">${chkPending}</span>
         </button>
-        <button type="button" class="desktop-tab-btn ${ui.activeTab === 'setup' ? 'active' : ''}" data-action="switch-tab" data-tab="setup">
-          <span>설정</span>
-        </button>
+        ${isAdmin ? `
+          <button type="button" class="desktop-tab-btn ${effectiveTab === 'setup' ? 'active' : ''}" data-action="switch-tab" data-tab="setup">
+            <span>설정</span>
+          </button>
+        ` : ''}
       </div>
     </nav>
 
     <main class="main-content">
-      ${ui.activeTab === 'schedule' ? renderScheduleTab(state) : ''}
-      ${ui.activeTab === 'restaurants' ? renderRestaurantsTab(state) : ''}
-      ${ui.activeTab === 'checklist' ? renderChecklistTab(state) : ''}
-      ${ui.activeTab === 'setup' ? renderSetupTab(state, { codeGsText, codeGsLoaded }) : ''}
+      ${effectiveTab === 'schedule' ? renderScheduleTab(state) : ''}
+      ${effectiveTab === 'restaurants' ? renderRestaurantsTab(state) : ''}
+      ${effectiveTab === 'checklist' ? renderChecklistTab(state) : ''}
+      ${isAdmin && effectiveTab === 'setup' ? renderSetupTab(state, { codeGsText, codeGsLoaded }) : ''}
     </main>
 
-    <nav class="mobile-nav" aria-label="하단 메뉴" data-testid="threads-bottom-nav">
-      <button type="button" class="mobile-nav-btn ${ui.activeTab === 'schedule' ? 'active' : ''}" data-action="switch-tab" data-tab="schedule" aria-current="${ui.activeTab === 'schedule' ? 'page' : 'false'}">
+    <nav class="mobile-nav ${isAdmin ? 'is-admin' : ''}" aria-label="하단 메뉴" data-testid="threads-bottom-nav">
+      <button type="button" class="mobile-nav-btn ${effectiveTab === 'schedule' ? 'active' : ''}" data-action="switch-tab" data-tab="schedule" aria-current="${effectiveTab === 'schedule' ? 'page' : 'false'}">
         <span class="nav-icon">${sfIcon('calendar', 21)}</span>
         <span>일정</span>
       </button>
-      <button type="button" class="mobile-nav-btn ${ui.activeTab === 'restaurants' ? 'active' : ''}" data-action="switch-tab" data-tab="restaurants" aria-current="${ui.activeTab === 'restaurants' ? 'page' : 'false'}">
+      <button type="button" class="mobile-nav-btn ${effectiveTab === 'restaurants' ? 'active' : ''}" data-action="switch-tab" data-tab="restaurants" aria-current="${effectiveTab === 'restaurants' ? 'page' : 'false'}">
         <span class="nav-icon">${sfIcon('pin', 21)}</span>
         <span>장소</span>
       </button>
@@ -225,14 +237,16 @@ export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {})
           ${sfIcon('plus', 20)}
         </button>
       </div>
-      <button type="button" class="mobile-nav-btn ${ui.activeTab === 'checklist' ? 'active' : ''}" data-action="switch-tab" data-tab="checklist" aria-current="${ui.activeTab === 'checklist' ? 'page' : 'false'}">
+      <button type="button" class="mobile-nav-btn ${effectiveTab === 'checklist' ? 'active' : ''}" data-action="switch-tab" data-tab="checklist" aria-current="${effectiveTab === 'checklist' ? 'page' : 'false'}">
         <span class="nav-icon">${sfIcon('checklist', 21)}</span>
         <span>메모</span>
       </button>
-      <button type="button" class="mobile-nav-btn ${ui.activeTab === 'setup' ? 'active' : ''}" data-action="switch-tab" data-tab="setup" aria-current="${ui.activeTab === 'setup' ? 'page' : 'false'}">
-        <span class="nav-icon">${sfIcon('settings', 21)}</span>
-        <span>설정</span>
-      </button>
+      ${isAdmin ? `
+        <button type="button" class="mobile-nav-btn ${effectiveTab === 'setup' ? 'active' : ''}" data-action="switch-tab" data-tab="setup" aria-current="${effectiveTab === 'setup' ? 'page' : 'false'}">
+          <span class="nav-icon">${sfIcon('settings', 21)}</span>
+          <span>설정</span>
+        </button>
+      ` : ''}
     </nav>
   `;
 }
@@ -879,15 +893,54 @@ function renderChecklistTab(state) {
  * =========================== */
 
 function renderSetupTab(state, { codeGsText, codeGsLoaded }) {
-  const { mode, backendType, apiUrl, tripId = '', savedTrips = [], defaultApiUrl, isDefaultSheet, pin, pinProtected, errorMessage } = state;
+  const { data, mode, backendType, apiUrl, tripId = '', savedTrips = [], defaultApiUrl, isDefaultSheet, pin, pinProtected, errorMessage } = state;
   const pageUrl = typeof window !== 'undefined' ? window.location.href : '';
   const effectiveDefault = defaultApiUrl !== undefined ? defaultApiUrl : DEFAULT_API_URL;
   const shareUrl = buildShareLink(pageUrl, apiUrl, effectiveDefault, tripId);
   const isFirebase = mode === 'remote' && (backendType === 'firebase' || isFirebaseUrl(apiUrl));
   const isDefaultFirebase = isFirebaseUrl(effectiveDefault);
   const preferNamespaceSplit = isFirebase || (mode !== 'remote' && isDefaultFirebase);
+  const hasCustomAdminPin = Boolean(String(data?.meta?.adminPin || '').trim());
 
   return `
+    <section class="admin-banner-card" data-testid="admin-mode-banner" aria-label="관리자 모드">
+      <div class="admin-banner-head">
+        <div class="admin-banner-info">
+          <div class="admin-banner-title-row">
+            <span class="admin-status-badge">
+              <span class="status-dot"></span>
+              관리자 모드 활성
+            </span>
+            <h2 class="admin-banner-heading">관리자 모드</h2>
+          </div>
+          <p class="admin-banner-sub">진입 방법: 여행 제목 5번 연속 탭 또는 #admin</p>
+        </div>
+        <button type="button" class="btn btn-sm btn-danger" data-action="exit-admin-mode">
+          관리자 모드 종료
+        </button>
+      </div>
+
+      <form class="admin-pin-form" data-form="update-admin-pin">
+        <div class="admin-pin-form-label">
+          <label class="form-label" for="admin-new-pin">관리자 암호 변경</label>
+          <span class="admin-pin-hint">${hasCustomAdminPin ? '사용자 지정 암호 사용 중' : '기본 암호 사용 중'} · 비우고 저장 시 기본 암호 복원</span>
+        </div>
+        <div class="admin-pin-form-row">
+          <input
+            id="admin-new-pin"
+            name="newAdminPin"
+            type="password"
+            inputmode="numeric"
+            class="form-input"
+            placeholder="새 관리자 암호 입력 (비우면 기본값 복원)"
+            maxlength="24"
+            autocomplete="new-password"
+          >
+          <button type="submit" class="btn btn-secondary">암호 변경</button>
+        </div>
+      </form>
+    </section>
+
     <div class="setup-grid">
       <section class="setup-card">
         <h2>여행 분리 · 관리</h2>
@@ -1624,6 +1677,49 @@ export function renderPinPromptModal(errorMessage) {
           <div class="modal-footer">
             <button type="button" class="btn btn-secondary btn-sm" data-action="disconnect-sheet">체험 모드로 돌아가기</button>
             <button type="submit" class="btn btn-primary">입장하기</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+export function renderAdminUnlockModal(errorMessage = '', { remember = true } = {}) {
+  return `
+    <div class="modal-backdrop" data-modal-backdrop="1">
+      <div class="modal-panel" role="dialog" aria-modal="true" aria-label="관리자 모드" data-testid="admin-unlock-modal">
+        <div class="modal-header">
+          <h2 class="modal-title">관리자 모드</h2>
+          <button type="button" class="modal-close" data-action="close-modal" aria-label="닫기">${sfIcon('close', 15)}</button>
+        </div>
+        <p class="setup-desc">여행 분리 및 백엔드 설정을 열려면 관리자 암호를 입력해 주세요.</p>
+        ${errorMessage ? `<div class="highlight-box highlight-danger" role="alert" data-testid="admin-pin-error">${escapeHtml(errorMessage)}</div>` : ''}
+        <form data-form="unlock-admin">
+          <div class="form-group">
+            <label class="form-label" for="admin-pin-input">관리자 암호</label>
+            <input
+              id="admin-pin-input"
+              name="adminPin"
+              type="password"
+              inputmode="numeric"
+              class="form-input"
+              placeholder="관리자 암호 입력"
+              maxlength="24"
+              autocomplete="off"
+              required
+              autofocus
+            >
+          </div>
+          <label class="admin-remember-row">
+            <input type="checkbox" name="rememberAdmin" ${remember ? 'checked' : ''}>
+            <span>이 기기에서 관리자 유지</span>
+          </label>
+          <div class="modal-footer">
+            <span></span>
+            <div class="modal-footer-right">
+              <button type="button" class="btn btn-secondary" data-action="close-modal">취소</button>
+              <button type="submit" class="btn btn-primary">확인</button>
+            </div>
           </div>
         </form>
       </div>

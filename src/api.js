@@ -16,8 +16,8 @@ import {
   parseScheduleMemoAndDay,
   normalizeTime,
   normalizeDate
-} from './constants.js?v=16';
-import { STORAGE_KEYS, extractFirstUrl, normalizeTripId } from './share.js?v=16';
+} from './constants.js?v=17';
+import { STORAGE_KEYS, extractFirstUrl, normalizeTripId } from './share.js?v=17';
 
 export const PRESENCE_TTL_MS = 45000;
 export const PRESENCE_CLIENT_ID_KEY = 'jtravel_client_id';
@@ -184,6 +184,7 @@ export function normalizeFirebaseTripSnapshot(raw, { now = Date.now(), pin = '' 
     startDate: normalizeDate(rawMeta.startDate),
     days: parsedMeta.days,
     notice: parsedMeta.notice,
+    adminPin: String(rawMeta.adminPin || '').trim(),
     updatedAt: rawMeta.updatedAt || '',
     updatedBy: rawMeta.updatedBy || ''
   };
@@ -392,7 +393,7 @@ export class FirebaseRealtimeClient {
     return normalizeFirebaseTripSnapshot(this._mirror, { pin });
   }
 
-  async saveMeta({ meta = {}, pinChanged = false, user } = {}) {
+  async saveMeta({ meta = {}, pinChanged = false, adminPinChanged = false, user } = {}) {
     const now = new Date().toISOString();
     const me = String(user || DEFAULT_USER_NAME).trim() || DEFAULT_USER_NAME;
     const patch = {
@@ -423,12 +424,15 @@ export class FirebaseRealtimeClient {
     if (pinChanged === true) {
       patch.pin = String(meta.pin || '').trim();
     }
+    if (adminPinChanged === true || meta.adminPin !== undefined) {
+      patch.adminPin = String(meta.adminPin || '').trim();
+    }
 
     await this._requestJson('/meta', { method: 'PATCH', body: patch });
     this._mirror = applyFirebaseSseEvent(this._mirror, 'patch', { path: '/meta', data: patch });
 
     const res = { ok: true, rev: Date.now() };
-    if (hasContentFields) {
+    if (hasContentFields || adminPinChanged === true || meta.adminPin !== undefined) {
       const merged = this._mirror.meta || patch;
       const parsedMerged = parseMetaNoticeAndDays(merged.notice, merged.days);
       res.meta = {
@@ -436,12 +440,16 @@ export class FirebaseRealtimeClient {
         startDate: normalizeDate(merged.startDate),
         days: parsedMerged.days,
         notice: parsedMerged.notice,
+        adminPin: String(merged.adminPin || '').trim(),
         updatedAt: merged.updatedAt || now,
         updatedBy: merged.updatedBy || me
       };
     }
     if (pinChanged === true) {
       res.pinProtected = Boolean(patch.pin);
+    }
+    if (adminPinChanged === true || meta.adminPin !== undefined) {
+      res.adminPin = patch.adminPin;
     }
     return res;
   }
@@ -1062,15 +1070,18 @@ export class LocalDemoClient {
     };
   }
 
-  async saveMeta({ meta, user }) {
+  async saveMeta({ meta, adminPinChanged = false, user }) {
     const data = this._load();
     const now = new Date().toISOString();
     data.meta = {
       ...data.meta,
-      title: (meta.title || '').trim() || APP_NAME,
+      title: meta.title !== undefined ? ((meta.title || '').trim() || APP_NAME) : (data.meta.title || APP_NAME),
       startDate: meta.startDate !== undefined ? normalizeDate(meta.startDate) : normalizeDate(data.meta.startDate),
       days: meta.days !== undefined ? clampTripDays(meta.days) : clampTripDays(data.meta.days ?? DEFAULT_TRIP_DAYS),
       notice: meta.notice !== undefined ? meta.notice : data.meta.notice,
+      adminPin: (adminPinChanged || meta.adminPin !== undefined)
+        ? String(meta.adminPin || '').trim()
+        : String(data.meta.adminPin || '').trim(),
       updatedAt: now,
       updatedBy: user || DEFAULT_USER_NAME
     };

@@ -6,6 +6,8 @@ import {
   buildShareLink,
   parseShareHash,
   parseShareHashParams,
+  hasAdminUrlTrigger,
+  stripAdminFromUrl,
   normalizeTripId,
   getTripCacheKey,
   isFirebaseUrl,
@@ -20,6 +22,10 @@ import {
 } from '../src/share.js';
 import {
   DEFAULT_API_URL,
+  DEFAULT_ADMIN_PIN,
+  getEffectiveAdminPin,
+  verifyAdminPin,
+  createMultiTapDetector,
   LEGACY_DEFAULT_APPS_SCRIPT_URL,
   isLegacyDefaultAppsScriptUrl,
   createInitialData,
@@ -58,7 +64,8 @@ import {
   renderPlacesMapShell,
   renderRestaurantModal,
   renderScheduleModal,
-  renderMetaModal
+  renderMetaModal,
+  renderAdminUnlockModal
 } from '../src/ui.js';
 import {
   BUNDLED_PLACE_COORDS,
@@ -400,7 +407,7 @@ test('UI 라벨 일관성 및 Smart Paste 모달 마크업 검증: 장소 용어
   assert.match(appHtml, /<span>장소<\/span>/);
   assert.match(appHtml, /<span>일정<\/span>/);
   assert.match(appHtml, /<span>메모<\/span>/);
-  assert.match(appHtml, /<span>설정<\/span>/);
+  assert.ok(!appHtml.includes('data-tab="setup"'), '기본 가족 모드에서는 설정 탭이 숨겨져야 함');
 
   const modalHtml = renderRestaurantModal(null, 'all', { autoAdd: false });
   assert.ok(!modalHtml.includes('식당 추가'), '모달에 "식당 추가" 문구가 없어야 함');
@@ -416,11 +423,11 @@ test('UI 라벨 일관성 및 Smart Paste 모달 마크업 검증: 장소 용어
   assert.ok(!indexHtml.includes('식당 투표'), 'index.html에 "식당 투표" 문구가 없어야 함');
   assert.match(indexHtml, /<title>jTravel<\/title>/);
   assert.match(indexHtml, /apple-mobile-web-app-title" content="jTravel"/);
-  assert.match(indexHtml, /styles\.css\?v=16/);
-  assert.match(indexHtml, /src\/main\.js\?v=16/);
-  assert.match(indexHtml, /icon-180\.png\?v=16/);
-  assert.match(indexHtml, /icon\.svg\?v=16/);
-  assert.match(indexHtml, /manifest\.webmanifest\?v=16/);
+  assert.match(indexHtml, /styles\.css\?v=17/);
+  assert.match(indexHtml, /src\/main\.js\?v=17/);
+  assert.match(indexHtml, /icon-180\.png\?v=17/);
+  assert.match(indexHtml, /icon\.svg\?v=17/);
+  assert.match(indexHtml, /manifest\.webmanifest\?v=17/);
   assert.ok(!indexHtml.includes('</script></script>'), 'index.html에 중복 </script> 닫는 태그가 없어야 함');
   assert.match(indexHtml, /leaflet@1\.9\.4|leaflet\/1\.9\.4/);
   assert.match(indexHtml, /theme-color" content="#F7F7F8"/);
@@ -985,10 +992,13 @@ test('새 실행 시 항상 홈 탭(일정)에서 시작 & Apple × Threads 미�
   const decorativeEmojiRe = /[🗓🍽☕🏖🏨📌📋🗺👥✅✏🔄🔗📍👍✨🎒🚗💰💬📅⏳📢👋🔒📝🗑]/u;
 
   for (const tab of ['schedule', 'restaurants', 'checklist', 'setup']) {
+    if (tab === 'setup') {
+      assert.equal(freshStore.unlockAdmin(DEFAULT_ADMIN_PIN).ok, true);
+    }
     freshStore.setUI({ activeTab: tab });
     const html = renderApp(freshStore.state);
     assert.ok(!html.includes('class="fab-btn"'), `${tab} 탭에 플로팅 FAB가 없어야 함`);
-    assert.match(html, /data-testid="threads-bottom-nav"/, `${tab} 탭에 Threads 5슬롯 하단 바가 있어야 함`);
+    assert.match(html, /data-testid="threads-bottom-nav"/, `${tab} 탭에 Threads 하단 바가 있어야 함`);
     assert.match(html, /data-action="quick-add"/, `${tab} 탭 하단 바 중앙에 + 빠른 추가 버튼이 있어야 함`);
     assert.ok(!decorativeEmojiRe.test(html), `${tab} 탭 UI 크롬에 장식용 이모지가 남아 있으면 안 됨`);
     if (tab === 'restaurants') {
@@ -999,6 +1009,7 @@ test('새 실행 시 항상 홈 탭(일정)에서 시작 & Apple × Threads 미�
       assert.match(html, /구글맵/, '일정 카드에 구글맵 버튼이 있어야 함');
     }
     if (tab === 'setup') {
+      assert.match(html, /관리자 모드 활성/, '설정 탭 상단에 관리자 모드 배너가 있어야 함');
       assert.match(html, /여행 분리 · 관리/, '설정 탭에 여행 분리 관리 섹션이 있어야 함');
     }
   }
@@ -1035,9 +1046,9 @@ test('타이포그래피 앱 아이콘: icon.svg + icon-180.png + icon-512.png �
   assert.equal(manifest.name, 'jTravel');
   assert.equal(manifest.short_name, 'jTravel');
   assert.equal(manifest.background_color, '#FFFFFF');
-  assert.ok(manifest.icons.some((i) => i.src.includes('icon.svg?v=16')));
-  assert.ok(manifest.icons.some((i) => i.src.includes('icon-180.png?v=16') && i.sizes === '180x180'));
-  assert.ok(manifest.icons.some((i) => i.src.includes('icon-512.png?v=16') && i.sizes === '512x512'));
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon.svg?v=17')));
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon-180.png?v=17') && i.sizes === '180x180'));
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon-512.png?v=17') && i.sizes === '512x512'));
 });
 
 test('구글맵 지원 & 해외여행 대응: URL 생성, 공유 문구 파싱, 좌표 추출, 글로벌 지오코딩 & 글로벌 타일 판별', async () => {
@@ -1602,7 +1613,8 @@ test('TripStore + Firebase SSE(EventSource): 0.2초 실시간 푸시 반영, pen
   await writePromise;
   assert.equal(store.pendingWrites, 0);
 
-  // 3) UI 검증: 헤더에 'Firebase 실시간', 설정 탭에 'Firebase 실시간 연결됨' + 접이식 '구글 시트로 직접 연동하기 (선택)'
+  // 3) UI 검증: 헤더에 'Firebase 실시간', 관리자 모드에서 설정 탭 'Firebase 실시간 연결됨' + 접이식 '구글 시트로 직접 연동하기 (선택)'
+  assert.equal(store.unlockAdmin(DEFAULT_ADMIN_PIN).ok, true);
   store.setUI({ activeTab: 'setup' });
   const setupHtml = renderApp(store.state);
   assert.match(setupHtml, /Firebase 실시간/);
@@ -1612,4 +1624,224 @@ test('TripStore + Firebase SSE(EventSource): 0.2초 실시간 푸시 반영, pen
 
   store.stopPolling();
   assert.equal(es.closed, true, 'stopPolling 호출 시 SSE EventSource가 깔끔하게 종료되어야 함');
+});
+
+test('관리자 전용 설정 보호: 비관리자 4슬롯 모바일/3탭 데스크톱 + setup 라우팅 차단 + 관리자 진입/종료', () => {
+  const localMap = new Map();
+  const sessionMap = new Map();
+  const makeStorage = (m) => ({
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k)
+  });
+  const localSt = makeStorage(localMap);
+  const sessionSt = makeStorage(sessionMap);
+
+  const store = new TripStore({ storage: localSt, sessionStorage: sessionSt, defaultApiUrl: '' });
+  assert.equal(store.state.isAdmin, false, '기본 상태는 비관리자(isAdmin=false)여야 함');
+
+  // 1) 비관리자 UI: 모바일 4슬롯(일정·장소·[+]·메모), 데스크톱 3탭(일정·장소·메모), setup 탭 0개
+  const familyHtml = renderApp(store.state);
+  assert.ok(!familyHtml.includes('data-tab="setup"'), '비관리자 화면에 setup 탭 버튼이 없어야 함');
+  assert.ok(!familyHtml.includes('여행 분리 · 관리'), '비관리자 화면에 설정 내용이 렌더링되면 안 됨');
+  assert.ok(!familyHtml.includes('class="mobile-nav is-admin"'), '비관리자 모바일 바는 4슬롯(is-admin 미부여)이어야 함');
+
+  const desktopTabMatches = familyHtml.match(/class="desktop-tab-btn/g) || [];
+  const mobileTabMatches = familyHtml.match(/class="mobile-nav-btn/g) || [];
+  assert.equal(desktopTabMatches.length, 3, '비관리자 데스크톱 탭은 정확히 3개(일정·장소·메모)여야 함');
+  assert.equal(mobileTabMatches.length, 3, '비관리자 모바일 하단 바는 탭 3개 + 중앙 + 버튼 = 4슬롯이어야 함');
+  assert.match(familyHtml, /data-action="admin-title-tap"/, '제목 텍스트 영역에 5탭 관리자 진입 훅이 있어야 함');
+  assert.match(familyHtml, /data-action="open-meta-modal"/, '연필 편집 버튼은 가족 누구나 계속 접근 가능해야 함');
+
+  // 2) 비관리자가 setup 탭 전환 시도 -> schedule로 안전 리다이렉트 + 강제 상태 주입 시에도 설정 렌더링 차단
+  store.setUI({ activeTab: 'setup' });
+  assert.equal(store.state.ui.activeTab, 'schedule', '비관리자의 setup 전환은 schedule로 리다이렉트되어야 함');
+  const forcedStateHtml = renderApp({ ...store.state, isAdmin: false, ui: { ...store.state.ui, activeTab: 'setup' } });
+  assert.ok(!forcedStateHtml.includes('여행 분리 · 관리'), 'isAdmin=false이면 activeTab=setup이어도 설정 내용을 렌더링하면 안 됨');
+
+  // 3) 관리자 해제(sessionStorage 모드: remember=false)
+  const failRes = store.unlockAdmin('0000', { remember: false });
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.message, '관리자 암호가 올바르지 않아요.');
+  assert.equal(store.state.isAdmin, false);
+
+  const sessionUnlock = store.unlockAdmin(DEFAULT_ADMIN_PIN, { remember: false });
+  assert.equal(sessionUnlock.ok, true);
+  assert.equal(store.state.isAdmin, true);
+  assert.equal(localSt.getItem(STORAGE_KEYS.ADMIN_MODE), null);
+  assert.equal(sessionSt.getItem(STORAGE_KEYS.ADMIN_MODE), '1');
+
+  // 관리자 모드 UI: 모바일 5슬롯(is-admin) + 데스크톱 4탭 + 설정 탭 상단 관리자 배너 카드
+  store.setUI({ activeTab: 'setup' });
+  assert.equal(store.state.ui.activeTab, 'setup');
+  const adminHtml = renderApp(store.state);
+  assert.match(adminHtml, /class="mobile-nav is-admin"/);
+  assert.equal((adminHtml.match(/class="desktop-tab-btn/g) || []).length, 4);
+  assert.equal((adminHtml.match(/class="mobile-nav-btn/g) || []).length, 4);
+  assert.match(adminHtml, /data-testid="admin-mode-banner"/);
+  assert.match(adminHtml, /관리자 모드 활성/);
+  assert.match(adminHtml, /여행 제목 5번 연속 탭 또는 #admin/);
+  assert.match(adminHtml, /data-form="update-admin-pin"/);
+  assert.match(adminHtml, /data-action="exit-admin-mode"/);
+
+  // 4) 기기 유지(localStorage jtravel_admin_v1) 검증
+  const persistUnlock = store.unlockAdmin(DEFAULT_ADMIN_PIN, { remember: true });
+  assert.equal(persistUnlock.ok, true);
+  assert.equal(localSt.getItem(STORAGE_KEYS.ADMIN_MODE), '1');
+  assert.equal(STORAGE_KEYS.ADMIN_MODE, 'jtravel_admin_v1');
+
+  const reloadedStore = new TripStore({ storage: localSt, sessionStorage: makeStorage(new Map()), defaultApiUrl: '' });
+  assert.equal(reloadedStore.state.isAdmin, true, 'localStorage jtravel_admin_v1=1이면 새 세션에서도 관리자 유지');
+  reloadedStore.stopPolling();
+
+  // 5) 관리자 모드 종료: localStorage & sessionStorage 모두 정리, 설정 탭 즉시 숨김, schedule 복귀
+  store.exitAdmin();
+  assert.equal(store.state.isAdmin, false);
+  assert.equal(store.state.ui.activeTab, 'schedule');
+  assert.equal(localSt.getItem(STORAGE_KEYS.ADMIN_MODE), null);
+  assert.equal(sessionSt.getItem(STORAGE_KEYS.ADMIN_MODE), null);
+  const afterExitHtml = renderApp(store.state);
+  assert.ok(!afterExitHtml.includes('data-tab="setup"'));
+
+  // 6) 관리자 암호 입력 모달 마크업 & 뒤로가기 모달만 닫기 검증
+  const modalHtml = renderAdminUnlockModal('관리자 암호가 올바르지 않아요.', { remember: true });
+  assert.match(modalHtml, /data-testid="admin-unlock-modal"/);
+  assert.match(modalHtml, /type="password"/);
+  assert.match(modalHtml, /inputmode="numeric"/);
+  assert.match(modalHtml, /이 기기에서 관리자 유지/);
+  assert.match(modalHtml, /관리자 암호가 올바르지 않아요\./);
+  assert.equal(
+    resolveBackNavigation({ modalOpen: true, pinRequired: false, activeTab: 'schedule' }),
+    'close-modal'
+  );
+
+  store.stopPolling();
+});
+
+test('관리자 암호 검증(기본값 4741, 커스텀 meta.adminPin) & Firebase PATCH 무손상 검증', async () => {
+  assert.equal(DEFAULT_ADMIN_PIN, '4741');
+  assert.equal(getEffectiveAdminPin(null), '4741');
+  assert.equal(getEffectiveAdminPin({ adminPin: '' }), '4741');
+  assert.equal(verifyAdminPin('4741', {}), true);
+  assert.equal(verifyAdminPin('1225', {}), false);
+  assert.equal(verifyAdminPin('', {}), false);
+
+  // 커스텀 meta.adminPin 적용 시 기본 PIN 거부 & 커스텀 PIN 승인
+  assert.equal(getEffectiveAdminPin({ adminPin: '9080' }), '9080');
+  assert.equal(verifyAdminPin('9080', { adminPin: '9080' }), true);
+  assert.equal(verifyAdminPin('4741', { adminPin: '9080' }), false);
+
+  // Firebase updateAdminPin은 /meta PATCH로 adminPin만 갱신하고 schedule/restaurants/pin을 건드리지 않아야 함
+  const patches = [];
+  const db = {
+    meta: { title: '경주 여행', startDate: '2026-12-25', days: 3, notice: '공지', pin: '7777' },
+    schedule: { sch_1: { id: 'sch_1', day: 1, time: '10:00', title: '불국사', version: 1 } },
+    restaurants: { rest_1: { id: 'rest_1', slot: 'place_food', name: '보문갈비', votes: { '%EC%95%84%EB%B9%A0': '아빠' }, version: 1 } }
+  };
+
+  const store = new TripStore({
+    defaultApiUrl: DEFAULT_API_URL,
+    eventSourceImpl: null,
+    fetchImpl: async (url, opts = {}) => {
+      const method = (opts.method || 'GET').toUpperCase();
+      if (method === 'GET') {
+        return { ok: true, text: async () => JSON.stringify(db) };
+      }
+      if (method === 'PATCH' && url.endsWith('/meta.json')) {
+        const body = JSON.parse(opts.body);
+        patches.push(body);
+        db.meta = { ...db.meta, ...body };
+        return { ok: true, text: async () => JSON.stringify(body) };
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    }
+  });
+
+  store.setPin('7777');
+  await store.syncNow({ forceFull: true });
+  assert.equal(store.unlockAdmin('4741').ok, true);
+
+  const changeRes = await store.updateAdminPin('2027');
+  assert.equal(changeRes.ok, true);
+  assert.equal(patches.length, 1);
+  assert.equal(patches[0].adminPin, '2027');
+  assert.equal(patches[0].title, undefined, '관리자 암호 변경 PATCH가 title을 덮어쓰지 않아야 함');
+  assert.equal(patches[0].pin, undefined, '관리자 암호 변경 PATCH가 가족 PIN을 덮어쓰지 않아야 함');
+  assert.equal(db.meta.pin, '7777');
+  assert.equal(Object.keys(db.schedule).length, 1);
+  assert.equal(Object.keys(db.restaurants).length, 1);
+  assert.equal(store.checkAdminPin('2027'), true);
+  assert.equal(store.checkAdminPin('4741'), false);
+
+  // 빈 문자열로 저장 시 기본값(4741)으로 복원
+  await store.updateAdminPin('');
+  assert.equal(store.checkAdminPin('4741'), true);
+  assert.equal(store.checkAdminPin('2027'), false);
+
+  store.stopPolling();
+});
+
+test('#admin URL 단축키 감지, admin 파라미터 제거, 공유 링크 유출 차단 및 5회 연속 탭 감지기', () => {
+  // 1) #admin / admin=1 감지
+  assert.equal(hasAdminUrlTrigger('#admin'), true);
+  assert.equal(hasAdminUrlTrigger('#ADMIN'), true);
+  assert.equal(hasAdminUrlTrigger('#admin=1'), true);
+  assert.equal(hasAdminUrlTrigger('#trip=osaka&admin=1'), true);
+  assert.equal(hasAdminUrlTrigger('#trip=osaka&admin'), true);
+  assert.equal(hasAdminUrlTrigger('', '?admin=1'), true);
+  assert.equal(hasAdminUrlTrigger('#admin=0'), false);
+  assert.equal(hasAdminUrlTrigger('#trip=osaka'), false);
+  assert.equal(hasAdminUrlTrigger(''), false);
+
+  // 2) stripAdminFromUrl: admin만 제거하고 trip/api는 보존
+  assert.equal(
+    stripAdminFromUrl('https://devsunni.github.io/family-trip-planner/#admin'),
+    'https://devsunni.github.io/family-trip-planner/'
+  );
+  assert.equal(
+    stripAdminFromUrl('https://devsunni.github.io/family-trip-planner/#trip=osaka2026&admin=1'),
+    'https://devsunni.github.io/family-trip-planner/#trip=osaka2026'
+  );
+  assert.equal(
+    stripAdminFromUrl('https://devsunni.github.io/family-trip-planner/?admin=1#trip=osaka2026'),
+    'https://devsunni.github.io/family-trip-planner/#trip=osaka2026'
+  );
+
+  // 3) buildShareLink는 현재 페이지가 #admin 또는 ?admin=1이어도 가족 공유 링크에 절대 admin을 포함하지 않음
+  const share1 = buildShareLink(
+    'https://devsunni.github.io/family-trip-planner/?admin=1#admin',
+    DEFAULT_API_URL,
+    DEFAULT_API_URL,
+    ''
+  );
+  assert.equal(share1, 'https://devsunni.github.io/family-trip-planner/');
+  assert.ok(!share1.includes('admin'));
+
+  const share2 = buildShareLink(
+    'https://devsunni.github.io/family-trip-planner/#trip=osaka2026&admin=1',
+    DEFAULT_API_URL,
+    DEFAULT_API_URL,
+    'osaka2026'
+  );
+  assert.equal(share2, 'https://devsunni.github.io/family-trip-planner/#trip=osaka2026');
+  assert.ok(!share2.includes('admin'));
+
+  // 4) 2.5초 이내 5회 연속 탭 감지기(createMultiTapDetector)
+  const detector = createMultiTapDetector({ requiredTaps: 5, windowMs: 2500 });
+  // 느린 탭(1초 간격)은 2.5초 창을 초과하므로 5번 눌러도 트리거되지 않음
+  assert.equal(detector.tap(0), false);
+  assert.equal(detector.tap(1000), false);
+  assert.equal(detector.tap(2000), false);
+  assert.equal(detector.tap(3000), false);
+  assert.equal(detector.tap(4000), false);
+
+  // 빠른 5회 연속 탭(300ms 간격, 총 1.2초 <= 2.5초) -> 정확히 5번째에 트리거!
+  detector.reset();
+  assert.equal(detector.tap(10000), false);
+  assert.equal(detector.tap(10300), false);
+  assert.equal(detector.tap(10600), false);
+  assert.equal(detector.tap(10900), false);
+  assert.equal(detector.tap(11200), true, '2.5초 이내 5번째 탭에서 관리자 모달이 트리거되어야 함');
+  // 트리거 후 카운트 자동 리셋 -> 1회 추가 탭은 트리거 안 됨
+  assert.equal(detector.tap(11400), false);
 });

@@ -196,19 +196,13 @@ button:active,
   flex: 1;
 }
 
-.trip-title-btn {
+.trip-title-group {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  text-align: left;
   padding: 2px 6px 2px 0;
-  border-radius: 10px;
   max-width: 100%;
-  transition: opacity 0.14s ease;
-}
-
-.trip-title-btn:hover {
-  opacity: 0.78;
+  min-width: 0;
 }
 
 .trip-title {
@@ -219,23 +213,27 @@ button:active,
   line-height: 1.25;
   color: var(--text);
   word-break: keep-all;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+  touch-action: manipulation;
   transition: font-size 0.2s var(--ease-spring);
 }
 
 .trip-edit-chip {
   flex-shrink: 0;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   background: var(--surface-fill);
   color: var(--text-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: background 0.14s ease, color 0.14s ease;
+  transition: background 0.14s ease, color 0.14s ease, transform 0.14s var(--ease-spring);
 }
 
-.trip-title-btn:hover .trip-edit-chip {
+.trip-edit-chip:hover {
   background: var(--primary-soft);
   color: var(--primary);
 }
@@ -603,7 +601,7 @@ body.header-compact .top-header .trip-title {
   color: var(--primary);
 }
 
-/* Mobile Bottom Tab Bar (Threads 5-Slot Minimal Bar with Center + Button) */
+/* Mobile Bottom Tab Bar (Threads 4-Slot Minimal Bar / 5-Slot in Admin Mode) */
 .mobile-nav {
   position: fixed;
   left: 0;
@@ -617,8 +615,12 @@ body.header-compact .top-header .trip-title {
   -webkit-backdrop-filter: saturate(180%) blur(20px);
   border-top: var(--hairline) solid var(--separator);
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   align-items: center;
+}
+
+.mobile-nav.is-admin {
+  grid-template-columns: repeat(5, 1fr);
 }
 
 .mobile-nav-btn {
@@ -1795,6 +1797,121 @@ body.header-compact .top-header .trip-title {
   display: grid;
   grid-template-columns: 1fr;
   gap: 16px;
+}
+
+.admin-banner-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 16px 20px;
+  margin-bottom: 16px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.admin-banner-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.admin-banner-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.admin-banner-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.admin-banner-heading {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.admin-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.admin-status-badge .status-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 2.5px rgba(52, 199, 89, 0.22);
+}
+
+.admin-banner-sub {
+  margin: 5px 0 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.admin-pin-form {
+  padding-top: 12px;
+  border-top: var(--hairline) solid var(--separator);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.admin-pin-form-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.admin-pin-hint {
+  font-size: 0.76rem;
+  color: var(--text-light);
+}
+
+.admin-pin-form-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.admin-pin-form-row .form-input {
+  flex: 1;
+  min-width: 180px;
+}
+
+.admin-remember-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  margin-bottom: 4px;
+  user-select: none;
+}
+
+.admin-remember-row input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--primary);
+  cursor: pointer;
 }
 
 .setup-card {

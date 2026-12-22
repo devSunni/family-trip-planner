@@ -4,6 +4,42 @@
 
 export const APP_NAME = 'jTravel';
 export const DEFAULT_USER_NAME = '가족';
+export const DEFAULT_ADMIN_PIN = '4741';
+
+export function getEffectiveAdminPin(meta) {
+  const custom = String(meta?.adminPin || '').trim();
+  return custom || DEFAULT_ADMIN_PIN;
+}
+
+export function verifyAdminPin(inputPin, meta) {
+  const candidate = String(inputPin === undefined || inputPin === null ? '' : inputPin).trim();
+  if (!candidate) return false;
+  return candidate === getEffectiveAdminPin(meta);
+}
+
+/**
+ * 빠른 연속 탭/클릭 감지기 (예: 2.5초 이내 5회 탭 -> 관리자 모드 진입)
+ */
+export function createMultiTapDetector({ requiredTaps = 5, windowMs = 2500 } = {}) {
+  let taps = [];
+  return {
+    tap(now = Date.now()) {
+      taps = taps.filter((ts) => now - ts <= windowMs);
+      taps.push(now);
+      if (taps.length >= requiredTaps) {
+        taps = [];
+        return true;
+      }
+      return false;
+    },
+    reset() {
+      taps = [];
+    },
+    getCount() {
+      return taps.length;
+    }
+  };
+}
 
 export const MIN_TRIP_DAYS = 1;
 export const MAX_TRIP_DAYS = 14;
@@ -622,6 +658,7 @@ export function createInitialData() {
       startDate: '',
       days: DEFAULT_TRIP_DAYS,
       notice: '',
+      adminPin: '',
       updatedAt: '',
       updatedBy: ''
     },
