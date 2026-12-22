@@ -28,7 +28,7 @@ import {
 } from '../src/constants.js';
 import { AppsScriptClient } from '../src/api.js';
 import { TripStore } from '../src/store.js';
-import { renderApp, renderRestaurantModal } from '../src/ui.js';
+import { renderApp, renderPlacesResults, renderRestaurantModal } from '../src/ui.js';
 
 test('가족 공유 링크: 기본 시트는 짧은 주소 반환, 커스텀 시트는 #api=... 인코딩(PIN 미포함)', () => {
   const customApiUrl = 'https://script.google.com/macros/s/AKfycbx12345/exec';
@@ -353,9 +353,198 @@ test('UI 라벨 일관성 및 Smart Paste 모달 마크업 검증: 장소 용어
 
   const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.ok(!indexHtml.includes('식당 투표'), 'index.html에 "식당 투표" 문구가 없어야 함');
-  assert.match(indexHtml, /styles\.css\?v=6/);
-  assert.match(indexHtml, /src\/main\.js\?v=6/);
+  assert.match(indexHtml, /styles\.css\?v=7/);
+  assert.match(indexHtml, /src\/main\.js\?v=7/);
   assert.match(indexHtml, /theme-color" content="#F2F2F7"/);
+
+  store.stopPolling();
+});
+
+test('0ms 낙관적 저장 & Stale Poll 역전 차단: POST 완료 전 즉시 반영 + 먼저 출발한 구버전 폴링 무시', async () => {
+  let resolvePoll;
+  let resolvePost;
+  let pollCalls = 0;
+
+  const initialSchedule = [
+    { id: 'sch_1', day: 1, time: '09:00', category: 'tour', status: 'confirmed', title: '이전 일정 제목', place: '불국사', mapUrl: '', memo: '', version: 1 }
+  ];
+
+  const mockFetch = async (url, options = {}) => {
+    const method = (options.method || 'GET').toUpperCase();
+    if (method === 'GET') {
+      pollCalls += 1;
+      if (pollCalls === 1) {
+        // 초기 로드 (rev: 10)
+        return {
+          ok: true,
+          text: async () => JSON.stringify({
+            ok: true,
+            rev: 10,
+            activeUsers: ['아빠'],
+            data: {
+              meta: { title: '가족 여행', startDate: '2026-12-25', notice: '' },
+              schedule: initialSchedule,
+              restaurants: [],
+              checklist: []
+            }
+          })
+        };
+      }
+      // 두 번째 GET: 쓰기 직전에 출발해서 쓰기 도중/이후에 뒤늦게 도착하는 구버전 폴링 (rev: 10)
+      return new Promise((resolve) => {
+        resolvePoll = () => resolve({
+          ok: true,
+          text: async () => JSON.stringify({
+            ok: true,
+            rev: 10,
+            unchanged: false,
+            activeUsers: ['아빠'],
+            data: {
+              meta: { title: '가족 여행', startDate: '2026-12-25', notice: '' },
+              schedule: initialSchedule,
+              restaurants: [],
+              checklist: []
+            }
+          })
+        });
+      });
+    }
+
+    // POST 쓰기: 느린 네트워크 시뮬레이션
+    const body = JSON.parse(options.body || '{}');
+    return new Promise((resolve) => {
+      resolvePost = () => resolve({
+        ok: true,
+        text: async () => JSON.stringify({
+          ok: true,
+          rev: 11,
+          item: {
+            ...body.item,
+            id: body.item.id || 'sch_1',
+            version: 2,
+            updatedBy: '아빠'
+          }
+        })
+      });
+    });
+  };
+
+  const store = new TripStore({
+    defaultApiUrl: 'https://script.google.com/macros/s/test/exec',
+    fetchImpl: mockFetch
+  });
+
+  // 초기 동기화 완료 (rev = 10)
+  await store.syncNow({ forceFull: true });
+  assert.equal(store.state.rev, 10);
+  assert.equal(store.state.data.schedule[0].title, '이전 일정 제목');
+
+  // 1) 구버전 폴링이 먼저 출발해 진행 중인 상황
+  const stalePollPromise = store.syncNow({ forceFull: false, silent: true });
+  assert.equal(store.pollInFlight, true);
+
+  // 2) 사용자가 일정을 수정·저장 -> POST 완료 전(0ms)에 즉시 새 제목 반영 + saving 상태!
+  const writePromise = store.upsertSchedule(
+    { id: 'sch_1', day: 1, time: '10:30', category: 'tour', status: 'confirmed', title: '방금 수정한 새 제목', place: '불국사' },
+    { expectedVersion: 1 }
+  );
+
+  assert.equal(store.state.data.schedule[0].title, '방금 수정한 새 제목', 'POST 응답 전 0ms에 즉시 반영되어야 함');
+  assert.equal(store.state.data.schedule[0].time, '10:30');
+  assert.equal(store.state.syncStatus, 'saving');
+  assert.equal(store.pendingWrites, 1);
+
+  // 3) 쓰기 진행 중 먼저 출발했던 구버전 폴링(rev: 10, '이전 일정 제목')이 뒤늦게 도착!
+  resolvePoll();
+  const pollRes = await stalePollPromise;
+  assert.equal(pollRes.staleIgnored, true, '쓰기 중 도착한 구버전 폴링은 무시되어야 함');
+  assert.equal(store.state.data.schedule[0].title, '방금 수정한 새 제목', '구버전 폴링이 낙관적 상태를 역전시키면 안 됨');
+
+  // 4) POST 응답 완료 (rev: 11) -> synced 복귀 & 최신 데이터 유지
+  resolvePost();
+  const writeRes = await writePromise;
+  assert.equal(writeRes.ok, true);
+  assert.equal(store.pendingWrites, 0);
+  assert.equal(store.state.rev, 11);
+  assert.equal(store.state.syncStatus, 'synced');
+  assert.equal(store.state.data.schedule[0].title, '방금 수정한 새 제목');
+  assert.equal(store.state.data.schedule[0].version, 2);
+
+  // 5) unchanged: true 폴링 시 불필요한 리렌더(emit)가 발생하지 않는지 검증
+  let emitCount = 0;
+  store.subscribe(() => { emitCount += 1; });
+  store.remoteClient.fetchImpl = async () => ({
+    ok: true,
+    text: async () => JSON.stringify({
+      ok: true,
+      rev: 11,
+      unchanged: true,
+      activeUsers: ['아빠'],
+      pinProtected: false
+    })
+  });
+  await store.syncNow({ forceFull: false, silent: true });
+  assert.equal(emitCount, 0, 'unchanged: true 폴링에서는 불필요한 DOM 리렌더를 유발하지 않아야 함');
+
+  // 6) 신규 추가 시에도 클라이언트 UUID로 0ms 즉시 반영 확인
+  store.remoteClient.fetchImpl = async (_u, opts) => {
+    const body = JSON.parse(opts.body || '{}');
+    return {
+      ok: true,
+      text: async () => JSON.stringify({
+        ok: true,
+        rev: 12,
+        item: { ...body.item, version: 1 }
+      })
+    };
+  };
+  const createPromise = store.upsertRestaurant({ name: '경주 십원빵', slot: 'place_cafe', autoVote: true });
+  assert.equal(store.state.data.restaurants.length, 1, '신규 장소도 POST 완료 전 0ms 즉시 표시');
+  assert.equal(store.state.data.restaurants[0].name, '경주 십원빵');
+  assert.ok(store.state.data.restaurants[0].id.startsWith('rest_'));
+  await createPromise;
+  assert.equal(store.state.rev, 12);
+
+  store.stopPolling();
+});
+
+test('장소 검색창 한글 IME 보호: silent setUI로 전체 리렌더 없이 #places-results-region만 부분 필터링', () => {
+  const store = new TripStore({ defaultApiUrl: '' });
+  store.state.data.restaurants = [
+    { id: 'r1', slot: 'place_tour', name: '불국사', menu: '석가탑', memo: '경북 경주시', tags: ['주차 가능'], votes: [] },
+    { id: 'r2', slot: 'place_food', name: '교동집밥 경주황리단길본점', menu: '한정식', memo: '황리단길 맛집', tags: ['아이동반 좋음'], votes: ['아빠'] },
+    { id: 'r3', slot: 'place_cafe', name: '경주 십원빵', menu: '치즈빵', memo: '황남동 간식', tags: [], votes: [] }
+  ];
+  store.setUI({ activeTab: 'restaurants' });
+
+  const fullHtml = renderApp(store.state);
+  assert.match(fullHtml, /id="places-results-region"/, '결과 리스트가 독립 컨테이너(#places-results-region)로 분리되어야 함');
+  assert.match(fullHtml, /data-action="clear-place-search"/, '검색어 원탭 지우기 버튼이 있어야 함');
+
+  // silent setUI 호출 시 전체 앱 리렌더(emit)가 발생하지 않아야 함 (한글 IME 조합 보호)
+  let emitCount = 0;
+  store.subscribe(() => { emitCount += 1; });
+
+  store.setUI({ placeSearch: '황리단길' }, { silent: true });
+  assert.equal(emitCount, 0, '검색어 입력 시 silent 모드는 전체 앱 emit을 호출하지 않아야 함');
+  const filtered1 = renderPlacesResults(store.state);
+  assert.match(filtered1, /검색 결과 <strong>1곳<\/strong>/);
+  assert.match(filtered1, /교동집밥 경주황리단길본점/);
+  assert.ok(!filtered1.includes('불국사'));
+
+  // 태그 한글 검색 검증
+  store.setUI({ placeSearch: '주차' }, { silent: true });
+  const filtered2 = renderPlacesResults(store.state);
+  assert.match(filtered2, /검색 결과 <strong>1곳<\/strong>/);
+  assert.match(filtered2, /불국사/);
+
+  // 검색어 지우기 시 전체 복원
+  store.setUI({ placeSearch: '' }, { silent: true });
+  const filteredAll = renderPlacesResults(store.state);
+  assert.ok(!filteredAll.includes('places-search-meta'));
+  assert.match(filteredAll, /불국사/);
+  assert.match(filteredAll, /교동집밥/);
+  assert.match(filteredAll, /경주 십원빵/);
 
   store.stopPolling();
 });

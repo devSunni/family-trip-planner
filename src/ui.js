@@ -26,8 +26,8 @@ import {
   isDirectKakaoUrl,
   buildNaverMapUrl,
   buildKakaoMapUrl
-} from './constants.js?v=6';
-import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=6';
+} from './constants.js?v=7';
+import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=7';
 
 /**
  * Apple SF Symbols 스타일 미니멀 인라인 SVG 아이콘
@@ -220,17 +220,17 @@ function getSyncBadgeInfo(syncStatus, mode) {
   }
   switch (syncStatus) {
     case 'saving':
-      return { label: '저장 중', className: 'pill-sync-saving' };
+      return { label: '저장 중...', className: 'pill-sync-saving' };
     case 'syncing':
-      return { label: '동기화 중', className: 'pill-sync-syncing' };
+      return { label: '동기화 중...', className: 'pill-sync-syncing' };
     case 'synced':
-      return { label: '실시간 동기화', className: 'pill-sync-synced' };
+      return { label: '동기화 완료 · 실시간', className: 'pill-sync-synced' };
     case 'offline':
       return { label: '오프라인', className: 'pill-sync-offline' };
     case 'error':
       return { label: '연결 확인', className: 'pill-sync-error' };
     default:
-      return { label: '동기화 중', className: 'pill-sync-syncing' };
+      return { label: '동기화 중...', className: 'pill-sync-syncing' };
   }
 }
 
@@ -382,17 +382,13 @@ function renderScheduleCard(item) {
  * Tab 2: 장소 후보 & 투표 (기존 Restaurants 시트 100% 호환)
  * =========================== */
 
-function renderRestaurantsTab(state) {
+/**
+ * 장소 검색/필터 결과 영역만 독립 렌더링 (검색 <input> DOM 유지 -> 한글 IME 조합 보호)
+ */
+export function renderPlacesResults(state) {
   const { data, ui, userName } = state;
   const allPlaces = data.restaurants || [];
   const scheduleList = data.schedule || [];
-
-  // 분류별 개수 집계
-  const catCounts = { all: allPlaces.length };
-  for (const p of allPlaces) {
-    const g = getPlaceCategoryGroup(p.slot);
-    catCounts[g] = (catCounts[g] || 0) + 1;
-  }
 
   let list = allPlaces.map((p) => ({
     ...p,
@@ -433,7 +429,49 @@ function renderRestaurantsTab(state) {
     list.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   }
 
+  const countBanner = q
+    ? `<div class="places-search-meta" data-testid="places-search-count">검색 결과 <strong>${list.length}곳</strong></div>`
+    : '';
+
+  if (list.length === 0) {
+    return `
+      ${countBanner}
+      <div class="empty-state">
+        <div class="empty-state-icon">📍</div>
+        <div>${allPlaces.length === 0 ? "아직 등록된 장소가 없어요 — '+ 장소 추가'로 첫 장소를 올려보세요!" : '조건에 맞는 장소가 없어요.'}</div>
+        ${allPlaces.length === 0 ? `
+          <div style="margin-top:10px;">
+            <button type="button" class="btn btn-primary btn-sm" data-action="open-restaurant-modal">
+              ＋ 첫 장소 추가
+            </button>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  return `
+    ${countBanner}
+    <div class="restaurant-grid">
+      ${list.map((r) => renderRestaurantCard(r, userName)).join('')}
+    </div>
+  `;
+}
+
+function renderRestaurantsTab(state) {
+  const { data, ui } = state;
+  const allPlaces = data.restaurants || [];
+  const scheduleList = data.schedule || [];
+
+  // 분류별 개수 집계
+  const catCounts = { all: allPlaces.length };
+  for (const p of allPlaces) {
+    const g = getPlaceCategoryGroup(p.slot);
+    catCounts[g] = (catCounts[g] || 0) + 1;
+  }
+
   const scheduledTotal = allPlaces.filter((p) => getScheduledDaysForPlace(p, scheduleList).length > 0).length;
+  const hasSearch = Boolean(String(ui.placeSearch || '').trim());
 
   return `
     <div class="section-toolbar">
@@ -463,6 +501,14 @@ function renderRestaurantsTab(state) {
           value="${escapeHtml(ui.placeSearch || '')}"
           autocomplete="off"
         >
+        <button
+          type="button"
+          class="search-clear-btn ${hasSearch ? 'is-visible' : ''}"
+          data-action="clear-place-search"
+          aria-label="검색어 지우기"
+          title="검색어 지우기"
+          ${hasSearch ? '' : 'hidden'}
+        >✕</button>
       </div>
       <div class="places-sort-group">
         <button
@@ -487,23 +533,9 @@ function renderRestaurantsTab(state) {
       </div>
     </div>
 
-    ${list.length === 0 ? `
-      <div class="empty-state">
-        <div class="empty-state-icon">📍</div>
-        <div>${allPlaces.length === 0 ? "아직 등록된 장소가 없어요 — '+ 장소 추가'로 첫 장소를 올려보세요!" : '조건에 맞는 장소가 없어요.'}</div>
-        ${allPlaces.length === 0 ? `
-          <div style="margin-top:10px;">
-            <button type="button" class="btn btn-primary btn-sm" data-action="open-restaurant-modal">
-              ＋ 첫 장소 추가
-            </button>
-          </div>
-        ` : ''}
-      </div>
-    ` : `
-      <div class="restaurant-grid">
-        ${list.map((r) => renderRestaurantCard(r, userName)).join('')}
-      </div>
-    `}
+    <div id="places-results-region">
+      ${renderPlacesResults(state)}
+    </div>
   `;
 }
 

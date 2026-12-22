@@ -2,11 +2,12 @@
  * 앱 진입점 (부트스트랩, 이벤트 위임, 가시성 기반 실시간 동기화, Code.gs 로드 & 복사)
  */
 
-import { TripStore } from './store.js?v=6';
-import { DEFAULT_API_URL, normalizeTime, normalizeDate, buildScheduleDraftFromPlace, getPlaceCategoryMeta } from './constants.js?v=6';
-import { STORAGE_KEYS, buildShareLink, isValidAppsScriptUrl, parseMapShareText, inferPlaceCategory, extractFirstUrl, mergeAddressIntoMemo } from './share.js?v=6';
+import { TripStore } from './store.js?v=7';
+import { DEFAULT_API_URL, normalizeTime, normalizeDate, buildScheduleDraftFromPlace, getPlaceCategoryMeta } from './constants.js?v=7';
+import { STORAGE_KEYS, buildShareLink, isValidAppsScriptUrl, parseMapShareText, inferPlaceCategory, extractFirstUrl, mergeAddressIntoMemo } from './share.js?v=7';
 import {
   renderApp,
+  renderPlacesResults,
   renderScheduleModal,
   renderRestaurantModal,
   renderPromoteModal,
@@ -16,7 +17,7 @@ import {
   renderConflictModal,
   renderPinPromptModal,
   showToast
-} from './ui.js?v=6';
+} from './ui.js?v=7';
 
 const store = new TripStore();
 const appRoot = document.getElementById('app');
@@ -26,6 +27,9 @@ let codeGsText = '';
 let codeGsLoaded = false;
 let pendingConflict = null;
 let currentModalOpen = false;
+let lastRenderedHtml = '';
+let isComposing = false;
+let pendingDeferredRender = false;
 
 async function loadCodeGsSource() {
   if (codeGsLoaded) return codeGsText;
@@ -46,31 +50,90 @@ async function loadCodeGsSource() {
   return codeGsText;
 }
 
+/**
+ * 검색 <input> DOM을 절대 교체하지 않고 결과 리스트(#places-results-region)와 지우기 버튼만 부분 업데이트
+ */
+function updatePlacesResultsOnly() {
+  const region = document.getElementById('places-results-region');
+  if (region) {
+    region.innerHTML = renderPlacesResults(store.state);
+  }
+  const clearBtn = appRoot.querySelector('[data-action="clear-place-search"]');
+  if (clearBtn) {
+    const hasText = Boolean(String(store.state.ui.placeSearch || '').trim());
+    clearBtn.hidden = !hasText;
+    clearBtn.classList.toggle('is-visible', hasText);
+  }
+}
+
 function render() {
-  // 체크리스트 빠른 입력창 / 장소 검색창 포커스 유지
+  // 한글 IME 조합 중에는 어떤 입력창도 갈아끼우지 않도록 리렌더 보류
+  if (isComposing) {
+    pendingDeferredRender = true;
+    return;
+  }
+  pendingDeferredRender = false;
+
   const activeEl = document.activeElement;
-  const isPlaceSearch = activeEl?.matches?.('[data-action-input="place-search"]');
-  const activeForm = activeEl?.closest?.('[data-form="quick-checklist"], [data-form="inline-nickname"]');
-  const savedInputValue = isPlaceSearch ? activeEl.value : (activeForm ? activeEl.value : null);
-  const savedInputName = activeForm ? activeEl.name : null;
-  const savedFormType = activeForm ? activeForm.getAttribute('data-form') : null;
-  const savedSelStart = isPlaceSearch ? activeEl.selectionStart : null;
+  const isPlaceSearch = Boolean(activeEl?.matches?.('[data-action-input="place-search"]'));
 
-  appRoot.innerHTML = renderApp(store.state, { codeGsText, codeGsLoaded });
-
-  if (isPlaceSearch) {
-    const restoredSearch = appRoot.querySelector('[data-action-input="place-search"]');
-    if (restoredSearch) {
-      restoredSearch.focus();
-      if (typeof savedSelStart === 'number') {
-        restoredSearch.setSelectionRange(savedSelStart, savedSelStart);
-      }
+  // 장소 검색창에 포커스가 있을 때(백그라운드 5초 폴링 포함)는 검색 <input>을 교체하지 않고 결과 영역만 부분 갱신
+  if (isPlaceSearch && store.state.ui.activeTab === 'restaurants' && document.getElementById('places-results-region')) {
+    updatePlacesResultsOnly();
+    // 헤더 동기화 배지만 가볍게 갱신 (lastRenderedHtml은 유지해 포커스 해제 후 전체 정합성 보장)
+    const nextHtml = renderApp(store.state, { codeGsText, codeGsLoaded });
+    const temp = document.createElement('div');
+    temp.innerHTML = nextHtml;
+    const nextSyncEl = temp.querySelector('[data-testid="sync-status"]');
+    const currSyncEl = appRoot.querySelector('[data-testid="sync-status"]');
+    if (nextSyncEl && currSyncEl) {
+      currSyncEl.className = nextSyncEl.className;
+      currSyncEl.innerHTML = nextSyncEl.innerHTML;
     }
-  } else if (savedFormType && savedInputName) {
-    const restored = appRoot.querySelector(`[data-form="${savedFormType}"] [name="${savedInputName}"]`);
-    if (restored && savedInputValue !== null) {
-      restored.value = savedInputValue;
-      restored.focus();
+    const nextPresEl = temp.querySelector('[data-testid="presence-pill"]');
+    const currPresEl = appRoot.querySelector('[data-testid="presence-pill"]');
+    if (nextPresEl && currPresEl) {
+      currPresEl.textContent = nextPresEl.textContent;
+    }
+    return;
+  }
+
+  const nextHtml = renderApp(store.state, { codeGsText, codeGsLoaded });
+
+  if (nextHtml !== lastRenderedHtml) {
+    // 체크리스트 빠른 입력창 / 별명 입력창 포커스 및 스크롤 위치 보존
+    const prevScrollY = window.scrollY;
+    const prevHorizontalScrolls = Array.from(
+      appRoot.querySelectorAll('.filter-pills, .segmented-control')
+    ).map((el) => el.scrollLeft);
+
+    const activeForm = activeEl?.closest?.('[data-form="quick-checklist"], [data-form="inline-nickname"]');
+    const savedInputValue = activeForm ? activeEl.value : null;
+    const savedInputName = activeForm ? activeEl.name : null;
+    const savedFormType = activeForm ? activeForm.getAttribute('data-form') : null;
+
+    appRoot.innerHTML = nextHtml;
+    lastRenderedHtml = nextHtml;
+
+    // 가로 필터/세그먼트 바 스크롤 위치 복원
+    const nextHorizontalEls = appRoot.querySelectorAll('.filter-pills, .segmented-control');
+    nextHorizontalEls.forEach((el, idx) => {
+      if (prevHorizontalScrolls[idx]) {
+        el.scrollLeft = prevHorizontalScrolls[idx];
+      }
+    });
+
+    // 세로 스크롤 위치가 리렌더로 튀지 않도록 복원
+    if (!currentModalOpen && Math.abs(window.scrollY - prevScrollY) > 1) {
+      window.scrollTo({ top: prevScrollY, behavior: 'instant' });
+    }
+
+    if (savedFormType && savedInputName) {
+      const restored = appRoot.querySelector(`[data-form="${savedFormType}"] [name="${savedInputName}"]`);
+      if (restored && savedInputValue !== null) {
+        restored.value = savedInputValue;
+        restored.focus({ preventScroll: true });
+      }
     }
   }
 
@@ -84,16 +147,18 @@ function render() {
 
 function openModal(html) {
   currentModalOpen = true;
+  document.body.classList.add('modal-open');
   modalRoot.innerHTML = html;
-  const focusTarget = modalRoot.querySelector('[autofocus], input:not([type="hidden"]), textarea');
+  const focusTarget = modalRoot.querySelector('[autofocus]');
   if (focusTarget) {
-    setTimeout(() => focusTarget.focus(), 30);
+    setTimeout(() => focusTarget.focus({ preventScroll: true }), 40);
   }
 }
 
 function closeModal() {
   currentModalOpen = false;
   pendingConflict = null;
+  document.body.classList.remove('modal-open');
   modalRoot.innerHTML = '';
 }
 
@@ -272,6 +337,19 @@ document.addEventListener('click', async (event) => {
 
     case 'toggle-unscheduled-only': {
       store.setUI({ onlyUnscheduled: !store.state.ui.onlyUnscheduled });
+      break;
+    }
+
+    case 'clear-place-search': {
+      const searchInput = appRoot.querySelector('[data-action-input="place-search"]');
+      if (searchInput) {
+        searchInput.value = '';
+      }
+      store.setUI({ placeSearch: '' }, { silent: true });
+      updatePlacesResultsOnly();
+      if (searchInput) {
+        searchInput.focus({ preventScroll: true });
+      }
       break;
     }
 
@@ -581,9 +659,9 @@ document.addEventListener('submit', async (event) => {
         notice: String(fd.get('notice') || '').trim()
       };
       closeModal();
+      showToast('여행 정보를 반영했어요!', 'success');
       const res = await store.saveMeta(meta);
-      if (res?.ok) showToast('여행 정보를 저장했어요!', 'success');
-      else showToast(res?.message || '저장에 실패했어요.', 'error');
+      if (!res?.ok) showToast(res?.message || '저장에 실패해 이전 상태로 되돌렸어요.', 'error');
       break;
     }
 
@@ -616,14 +694,13 @@ document.addEventListener('submit', async (event) => {
         return;
       }
       closeModal();
+      showToast(id ? '일정을 수정했어요!' : '새 일정을 추가했어요!', 'success');
       const res = await store.upsertSchedule(item, { expectedVersion });
       if (res?.conflict) {
         pendingConflict = { entity: 'schedule', latestItem: res.latestItem, myDraft: item };
         openModal(renderConflictModal(pendingConflict));
-      } else if (res?.ok) {
-        showToast(id ? '일정을 수정했어요!' : '새 일정을 추가했어요!', 'success');
-      } else {
-        showToast(res?.message || '일정 저장에 실패했어요.', 'error');
+      } else if (!res?.ok) {
+        showToast(res?.message || '일정 저장에 실패해 이전 상태로 되돌렸어요.', 'error');
       }
       break;
     }
@@ -672,19 +749,18 @@ document.addEventListener('submit', async (event) => {
         return;
       }
       closeModal();
+      if (!id && wasAutoAdded) {
+        const catMeta = getPlaceCategoryMeta(item.slot);
+        showToast(`✨ '${item.name}' (${catMeta.icon} ${catMeta.label}) 바로 추가했어요!`, 'success');
+      } else {
+        showToast(id ? '장소 정보를 수정했어요!' : '새 장소를 추가했어요!', 'success');
+      }
       const res = await store.upsertRestaurant(item, { expectedVersion });
       if (res?.conflict) {
         pendingConflict = { entity: 'restaurant', latestItem: res.latestItem, myDraft: item };
         openModal(renderConflictModal(pendingConflict));
-      } else if (res?.ok) {
-        if (!id && wasAutoAdded) {
-          const catMeta = getPlaceCategoryMeta(item.slot);
-          showToast(`✨ '${item.name}' (${catMeta.icon} ${catMeta.label}) 바로 추가했어요!`, 'success');
-        } else {
-          showToast(id ? '장소 정보를 수정했어요!' : '새 장소를 추가했어요!', 'success');
-        }
-      } else {
-        showToast(res?.message || '저장에 실패했어요.', 'error');
+      } else if (!res?.ok) {
+        showToast(res?.message || '저장에 실패해 이전 상태로 되돌렸어요.', 'error');
       }
       break;
     }
@@ -698,12 +774,11 @@ document.addEventListener('submit', async (event) => {
         memo: String(fd.get('memo') || '').trim()
       };
       closeModal();
+      store.setUI({ activeTab: 'schedule', dayFilter: payload.day });
+      showToast(`${payload.day}일차 확정 일정에 반영했어요!`, 'success');
       const res = await store.promoteRestaurantToSchedule(payload);
-      if (res?.ok) {
-        showToast(`${payload.day}일차 확정 일정에 반영했어요!`, 'success');
-        store.setUI({ activeTab: 'schedule', dayFilter: payload.day });
-      } else {
-        showToast(res?.message || '일정 반영에 실패했어요.', 'error');
+      if (!res?.ok) {
+        showToast(res?.message || '일정 반영에 실패해 이전 상태로 되돌렸어요.', 'error');
       }
       break;
     }
@@ -715,8 +790,7 @@ document.addEventListener('submit', async (event) => {
       const input = form.querySelector('input[name="text"]');
       if (input) input.value = '';
       const res = await store.upsertChecklist({ category, text, checked: false });
-      if (res?.ok) showToast('메모를 추가했어요!', 'success');
-      else showToast(res?.message || '추가에 실패했어요.', 'error');
+      if (!res?.ok) showToast(res?.message || '추가에 실패해 되돌렸어요.', 'error');
       break;
     }
 
@@ -731,14 +805,13 @@ document.addEventListener('submit', async (event) => {
       };
       if (!item.text) return;
       closeModal();
+      showToast('메모를 수정했어요!', 'success');
       const res = await store.upsertChecklist(item, { expectedVersion });
       if (res?.conflict) {
         pendingConflict = { entity: 'checklist', latestItem: res.latestItem, myDraft: item };
         openModal(renderConflictModal(pendingConflict));
-      } else if (res?.ok) {
-        showToast('메모를 수정했어요!', 'success');
-      } else {
-        showToast(res?.message || '수정에 실패했어요.', 'error');
+      } else if (!res?.ok) {
+        showToast(res?.message || '수정에 실패해 이전 상태로 되돌렸어요.', 'error');
       }
       break;
     }
@@ -813,12 +886,31 @@ document.addEventListener('paste', (event) => {
   applyMapShareToForm(form, text, { clearPasteBox: true });
 });
 
+document.addEventListener('compositionstart', () => {
+  isComposing = true;
+});
+
+document.addEventListener('compositionend', (event) => {
+  isComposing = false;
+  const target = event.target;
+  if (target?.matches?.('[data-action-input="place-search"]')) {
+    store.setUI({ placeSearch: target.value }, { silent: true });
+    updatePlacesResultsOnly();
+  }
+  if (pendingDeferredRender) {
+    pendingDeferredRender = false;
+    render();
+  }
+});
+
 document.addEventListener('input', (event) => {
   const target = event.target;
   if (!target) return;
 
   if (target.matches('[data-action-input="place-search"]')) {
-    store.setUI({ placeSearch: target.value });
+    // 검색 <input> DOM을 교체하지 않고 결과 영역(#places-results-region)만 부분 갱신 (한글 IME 조합 완벽 보존)
+    store.setUI({ placeSearch: target.value }, { silent: true });
+    updatePlacesResultsOnly();
     return;
   }
 

@@ -1,12 +1,28 @@
 /**
- * 중앙 상태 스토어 + 5초 실시간 폴링 + 낙관적 UI(Optimistic Updates) + 충돌 처리
+ * 중앙 상태 스토어 + 5초 실시간 폴링 + 0ms 낙관적 UI(Optimistic Updates) + Stale Poll 역전 차단 + 충돌 처리
  */
 
-import { AppsScriptClient, LocalDemoClient } from './api.js?v=6';
-import { DEFAULT_USER_NAME, DEFAULT_API_URL, normalizeTime, normalizeDate } from './constants.js?v=6';
-import { STORAGE_KEYS, parseShareHash, isValidAppsScriptUrl, extractFirstUrl } from './share.js?v=6';
+import { AppsScriptClient, LocalDemoClient } from './api.js?v=7';
+import { DEFAULT_USER_NAME, DEFAULT_API_URL, normalizeTime, normalizeDate } from './constants.js?v=7';
+import { STORAGE_KEYS, parseShareHash, isValidAppsScriptUrl, extractFirstUrl } from './share.js?v=7';
 
 export const POLL_INTERVAL_MS = 5000;
+
+function generateClientId(prefix = 'id') {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function shallowArrayEqual(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
 
 export class TripStore {
   constructor({ storage, fetchImpl, defaultApiUrl = DEFAULT_API_URL } = {}) {
@@ -17,6 +33,8 @@ export class TripStore {
     this.listeners = new Set();
     this.pollTimer = null;
     this.pollInFlight = false;
+    this.pendingWrites = 0;
+    this.writeSeq = 0;
 
     const storedUrl = this.storage.getItem(STORAGE_KEYS.API_URL) || '';
     const fallbackUrl = isValidAppsScriptUrl(defaultApiUrl) ? defaultApiUrl.trim() : '';
@@ -83,9 +101,11 @@ export class TripStore {
     return this.state.mode === 'remote' && this.remoteClient ? this.remoteClient : this.demoClient;
   }
 
-  setUI(patch) {
+  setUI(patch, { silent = false } = {}) {
     this.state.ui = { ...this.state.ui, ...patch };
-    this.emit();
+    if (!silent) {
+      this.emit();
+    }
   }
 
   setUserName(name, { hideBar = true } = {}) {
@@ -216,6 +236,8 @@ export class TripStore {
   disconnectToDemo() {
     this.stopPolling();
     this.remoteClient = null;
+    this.pendingWrites = 0;
+    this.writeSeq += 1;
     this.state.mode = 'demo';
     this.state.apiUrl = '';
     this.state.isDefaultSheet = false;
@@ -253,7 +275,7 @@ export class TripStore {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
         return;
       }
-      if (this.state.pinRequired) return;
+      if (this.state.pinRequired || this.pendingWrites > 0) return;
       this.syncNow({ forceFull: false, silent: true });
     }, POLL_INTERVAL_MS);
   }
@@ -265,13 +287,24 @@ export class TripStore {
     }
   }
 
+  _resetPollTimerIfActive() {
+    if (this.state.mode === 'remote' && this.pollTimer) {
+      this.startPolling();
+    }
+  }
+
   async syncNow({ forceFull = false, silent = false } = {}) {
     if (this.pollInFlight) return { ok: true, skipped: true };
-    this.pollInFlight = true;
+    if (silent && this.pendingWrites > 0) return { ok: true, skipped: true };
 
-    if (!silent && this.state.mode === 'remote') {
-      this.state.syncStatus = 'syncing';
-      this.emit();
+    this.pollInFlight = true;
+    const reqWriteSeq = this.writeSeq;
+
+    if (!silent && this.state.mode === 'remote' && this.pendingWrites === 0) {
+      if (this.state.syncStatus !== 'syncing') {
+        this.state.syncStatus = 'syncing';
+        this.emit();
+      }
     }
 
     try {
@@ -280,6 +313,11 @@ export class TripStore {
         user: this.state.userName,
         pin: this.state.pin
       });
+
+      // Stale Poll 역전 원천 차단: 쓰기 진행 중이거나 그 사이 writeSeq가 증가했으면 응답을 절대 반영하지 않음
+      if (this.pendingWrites > 0 || this.writeSeq !== reqWriteSeq) {
+        return { ok: true, staleIgnored: true, rev: this.state.rev };
+      }
 
       if (!res || !res.ok) {
         if (res && res.pinRequired) {
@@ -296,22 +334,48 @@ export class TripStore {
         return res;
       }
 
+      const currentRev = typeof this.state.rev === 'number' ? this.state.rev : null;
+      const incomingRev = typeof res.rev === 'number' ? res.rev : null;
+
+      // 서버가 구버전 rev를 돌려준 경우에도 역전 덮어쓰기 차단
+      if (!forceFull && currentRev !== null && incomingRev !== null && incomingRev < currentRev) {
+        return { ok: true, staleIgnored: true, rev: this.state.rev };
+      }
+
+      const nextSyncStatus = this.state.mode === 'remote' ? 'synced' : 'demo';
+      const nextActiveUsers = Array.isArray(res.activeUsers) ? res.activeUsers : this.state.activeUsers;
+      const nextPinProtected = Boolean(res.pinProtected);
+      const dataChanged = !res.unchanged && Boolean(res.data);
+      const usersChanged = !shallowArrayEqual(this.state.activeUsers, nextActiveUsers);
+      const statusChanged =
+        this.state.syncStatus !== nextSyncStatus ||
+        this.state.pinProtected !== nextPinProtected ||
+        this.state.pinRequired !== false ||
+        Boolean(this.state.errorMessage);
+
       this.state.pinRequired = false;
       this.state.pinError = '';
-      this.state.pinProtected = Boolean(res.pinProtected);
-      this.state.rev = res.rev ?? this.state.rev;
-      if (Array.isArray(res.activeUsers)) {
-        this.state.activeUsers = res.activeUsers;
+      this.state.pinProtected = nextPinProtected;
+      if (incomingRev !== null) {
+        this.state.rev = currentRev !== null ? Math.max(currentRev, incomingRev) : incomingRev;
       }
-      if (!res.unchanged && res.data) {
+      this.state.activeUsers = nextActiveUsers;
+      if (dataChanged) {
         this.state.data = normalizeData(res.data);
       }
-      this.state.syncStatus = this.state.mode === 'remote' ? 'synced' : 'demo';
+      this.state.syncStatus = nextSyncStatus;
       this.state.lastSyncedAt = new Date();
       this.state.errorMessage = '';
-      this.emit();
+
+      // unchanged: true이고 UI 표시 변화가 없으면 불필요한 전체 DOM 리렌더 생략 (스크롤 흔들림 방지)
+      if (dataChanged || statusChanged || usersChanged) {
+        this.emit();
+      }
       return res;
     } catch (err) {
+      if (this.pendingWrites > 0 || this.writeSeq !== reqWriteSeq) {
+        return { ok: true, staleIgnored: true };
+      }
       if (this.state.mode === 'remote') {
         this.state.syncStatus = 'offline';
         this.state.errorMessage = err?.message || '오프라인 상태입니다.';
@@ -324,34 +388,77 @@ export class TripStore {
   }
 
   /* ===========================
-   * Mutations with Optimistic UI & Conflict Support
+   * 0ms Optimistic Mutations with Stale Poll Protection & Rollback
    * =========================== */
 
-  async _runMutation(fn) {
+  async _runMutation(fn, { onSuccess, onConflict, onRollback } = {}) {
+    this.pendingWrites += 1;
+    this.writeSeq += 1;
     const prevStatus = this.state.syncStatus;
+
     if (this.state.mode === 'remote') {
       this.state.syncStatus = 'saving';
-      this.emit();
     }
+    // 낙관적 데이터 변경 + saving 배지를 동기(0ms)로 즉시 반영
+    this.emit();
+
     try {
       const res = await fn();
+      this.pendingWrites = Math.max(0, this.pendingWrites - 1);
+
       if (res && res.ok) {
-        if (res.rev !== undefined) this.state.rev = res.rev;
-        if (Array.isArray(res.activeUsers)) this.state.activeUsers = res.activeUsers;
-        this.state.syncStatus = this.state.mode === 'remote' ? 'synced' : 'demo';
+        if (typeof res.rev === 'number') {
+          this.state.rev = typeof this.state.rev === 'number'
+            ? Math.max(this.state.rev, res.rev)
+            : res.rev;
+        }
+        if (Array.isArray(res.activeUsers)) {
+          this.state.activeUsers = res.activeUsers;
+        }
+        if (onSuccess) onSuccess(res);
+        if (this.pendingWrites === 0) {
+          this.state.syncStatus = this.state.mode === 'remote' ? 'synced' : 'demo';
+        }
         this.state.lastSyncedAt = new Date();
+        this.state.errorMessage = '';
+        this._resetPollTimerIfActive();
         this.emit();
         return res;
       }
+
+      if (res && res.conflict) {
+        if (typeof res.rev === 'number') {
+          this.state.rev = typeof this.state.rev === 'number'
+            ? Math.max(this.state.rev, res.rev)
+            : res.rev;
+        }
+        if (onConflict) onConflict(res);
+        else if (onRollback) onRollback(res);
+        if (this.pendingWrites === 0) {
+          this.state.syncStatus = this.state.mode === 'remote' ? 'synced' : 'demo';
+        }
+        this.emit();
+        return res;
+      }
+
+      if (onRollback) onRollback(res);
       if (res && res.pinRequired) {
         this.state.pinRequired = true;
         this.state.pinError = res.message || 'PIN이 필요합니다.';
       }
-      this.state.syncStatus = prevStatus === 'saving' ? 'synced' : prevStatus;
+      if (this.pendingWrites === 0) {
+        this.state.syncStatus = prevStatus === 'saving'
+          ? (this.state.mode === 'remote' ? 'synced' : 'demo')
+          : prevStatus;
+      }
       this.emit();
       return res;
     } catch (err) {
-      this.state.syncStatus = this.state.mode === 'remote' ? 'offline' : 'demo';
+      this.pendingWrites = Math.max(0, this.pendingWrites - 1);
+      if (onRollback) onRollback(err);
+      if (this.pendingWrites === 0) {
+        this.state.syncStatus = this.state.mode === 'remote' ? 'offline' : 'demo';
+      }
       this.state.errorMessage = err?.message || '저장 실패';
       this.emit();
       return { ok: false, error: 'NETWORK_ERROR', message: err?.message || '저장에 실패했습니다. 다시 시도해 주세요.' };
@@ -359,103 +466,203 @@ export class TripStore {
   }
 
   async saveMeta(meta, { pinChanged = false } = {}) {
-    const res = await this._runMutation(() =>
-      this.client.saveMeta({
+    const prevMeta = { ...(this.state.data.meta || {}) };
+    const prevPinProtected = this.state.pinProtected;
+
+    const optimisticMeta = normalizeMeta({
+      ...prevMeta,
+      ...meta,
+      updatedBy: this.state.userName,
+      updatedAt: new Date().toISOString()
+    });
+    this.state.data = { ...this.state.data, meta: optimisticMeta };
+    if (pinChanged) {
+      this.state.pinProtected = Boolean(meta && meta.pin);
+    }
+
+    return this._runMutation(
+      () => this.client.saveMeta({
         meta,
         pinChanged,
         user: this.state.userName,
         pin: this.state.pin
-      })
-    );
-    if (res && res.ok) {
-      this.state.data = { ...this.state.data, meta: normalizeMeta(res.meta) };
-      this.state.pinProtected = Boolean(res.pinProtected);
-      if (pinChanged) {
-        this.setPin(meta.pin || '');
+      }),
+      {
+        onSuccess: (res) => {
+          if (res.meta) {
+            this.state.data = { ...this.state.data, meta: normalizeMeta(res.meta) };
+          }
+          if (res.pinProtected !== undefined) {
+            this.state.pinProtected = Boolean(res.pinProtected);
+          }
+          if (pinChanged) {
+            const cleanPin = String(meta?.pin || '').trim();
+            this.state.pin = cleanPin;
+            this.state.pinError = '';
+            if (cleanPin) this.storage.setItem(STORAGE_KEYS.PIN, cleanPin);
+            else this.storage.removeItem(STORAGE_KEYS.PIN);
+          }
+        },
+        onRollback: () => {
+          this.state.data = { ...this.state.data, meta: prevMeta };
+          this.state.pinProtected = prevPinProtected;
+        }
       }
-      this.emit();
-    }
-    return res;
+    );
   }
 
   async upsertSchedule(item, { expectedVersion, force = false } = {}) {
-    const res = await this._runMutation(() =>
-      this.client.upsertSchedule({
-        item,
+    const prevList = [...this.state.data.schedule];
+    const existing = item.id ? prevList.find((s) => s.id === item.id) : null;
+    const clientId = existing ? existing.id : (item.id || generateClientId('sch'));
+
+    const optimisticItem = normalizeScheduleItem({
+      day: 1,
+      time: '10:00',
+      category: 'tour',
+      status: 'confirmed',
+      title: '',
+      place: '',
+      mapUrl: '',
+      memo: '',
+      version: 1,
+      ...(existing || {}),
+      ...item,
+      id: clientId,
+      updatedBy: this.state.userName,
+      updatedAt: new Date().toISOString()
+    });
+
+    // 0ms 낙관적 반영
+    this._mergeItem('schedule', optimisticItem, { silent: true });
+
+    const payloadItem = { ...item, id: clientId };
+
+    return this._runMutation(
+      () => this.client.upsertSchedule({
+        item: payloadItem,
         expectedVersion,
         force,
         user: this.state.userName,
         pin: this.state.pin
-      })
+      }),
+      {
+        onSuccess: (res) => {
+          if (res.item) {
+            this._mergeItem('schedule', res.item, { replaceId: clientId, silent: true });
+          }
+        },
+        onConflict: (res) => {
+          if (res.latestItem) {
+            this._mergeItem('schedule', res.latestItem, { replaceId: clientId, silent: true });
+          } else {
+            this.state.data = { ...this.state.data, schedule: prevList };
+          }
+        },
+        onRollback: () => {
+          this.state.data = { ...this.state.data, schedule: prevList };
+        }
+      }
     );
-    if (res && res.ok && res.item) {
-      this._mergeItem('schedule', res.item);
-    } else if (res && res.conflict && res.latestItem) {
-      this._mergeItem('schedule', res.latestItem);
-    }
-    return res;
+  }
+
+  // 호환 별칭
+  saveSchedule(item, opts) {
+    return this.upsertSchedule(item, opts);
   }
 
   /**
-   * 일정 확정 ↔ 후보 원탭 낙관적 토글
+   * 일정 확정 ↔ 후보 원탭 0ms 낙관적 토글
    */
   async toggleScheduleStatus(id) {
     const existing = this.state.data.schedule.find((s) => s.id === id);
     if (!existing) return { ok: false };
-    const snapshot = { ...existing };
     const nextStatus = existing.status === 'confirmed' ? 'candidate' : 'confirmed';
-
-    // 낙관적 즉시 반영
-    this._mergeItem('schedule', { ...existing, status: nextStatus, updatedBy: this.state.userName });
-
-    const res = await this.upsertSchedule(
+    return this.upsertSchedule(
       { ...existing, status: nextStatus },
       { expectedVersion: existing.version }
     );
-
-    if (!res || !res.ok) {
-      if (!res?.conflict) {
-        this._mergeItem('schedule', snapshot);
-      }
-    }
-    return res;
   }
 
   async deleteSchedule(id) {
-    const prev = [...this.state.data.schedule];
-    this.state.data = { ...this.state.data, schedule: prev.filter((s) => s.id !== id) };
-    this.emit();
+    const prevList = [...this.state.data.schedule];
+    this.state.data = { ...this.state.data, schedule: prevList.filter((s) => s.id !== id) };
 
-    const res = await this._runMutation(() =>
-      this.client.deleteSchedule({ id, user: this.state.userName, pin: this.state.pin })
+    return this._runMutation(
+      () => this.client.deleteSchedule({ id, user: this.state.userName, pin: this.state.pin }),
+      {
+        onRollback: () => {
+          this.state.data = { ...this.state.data, schedule: prevList };
+        }
+      }
     );
-    if (!res || !res.ok) {
-      this.state.data = { ...this.state.data, schedule: prev };
-      this.emit();
-    }
-    return res;
   }
 
   async upsertRestaurant(item, { expectedVersion, force = false } = {}) {
-    const res = await this._runMutation(() =>
-      this.client.upsertRestaurant({
-        item,
+    const prevList = [...this.state.data.restaurants];
+    const existing = item.id ? prevList.find((r) => r.id === item.id) : null;
+    const clientId = existing ? existing.id : (item.id || generateClientId('rest'));
+    const optimisticVotes = existing
+      ? [...(existing.votes || [])]
+      : (item.autoVote ? [this.state.userName] : []);
+
+    const optimisticItem = normalizeRestaurantItem({
+      slot: 'place_food',
+      name: '',
+      menu: '',
+      price: '',
+      tags: [],
+      mapUrl: '',
+      memo: '',
+      version: 1,
+      ...(existing || {}),
+      ...item,
+      id: clientId,
+      votes: optimisticVotes,
+      updatedBy: this.state.userName,
+      updatedAt: new Date().toISOString()
+    });
+
+    // 0ms 낙관적 반영
+    this._mergeItem('restaurants', optimisticItem, { silent: true });
+
+    const payloadItem = { ...item, id: clientId };
+
+    return this._runMutation(
+      () => this.client.upsertRestaurant({
+        item: payloadItem,
         expectedVersion,
         force,
         user: this.state.userName,
         pin: this.state.pin
-      })
+      }),
+      {
+        onSuccess: (res) => {
+          if (res.item) {
+            this._mergeItem('restaurants', res.item, { replaceId: clientId, silent: true });
+          }
+        },
+        onConflict: (res) => {
+          if (res.latestItem) {
+            this._mergeItem('restaurants', res.latestItem, { replaceId: clientId, silent: true });
+          } else {
+            this.state.data = { ...this.state.data, restaurants: prevList };
+          }
+        },
+        onRollback: () => {
+          this.state.data = { ...this.state.data, restaurants: prevList };
+        }
+      }
     );
-    if (res && res.ok && res.item) {
-      this._mergeItem('restaurants', res.item);
-    } else if (res && res.conflict && res.latestItem) {
-      this._mergeItem('restaurants', res.latestItem);
-    }
-    return res;
+  }
+
+  // 호환 별칭
+  saveRestaurant(item, opts) {
+    return this.upsertRestaurant(item, opts);
   }
 
   /**
-   * 식당 투표 원탭 낙관적 토글 (서버에서는 락 내부 원자적 처리)
+   * 장소 투표 원탭 0ms 낙관적 토글 (서버에서는 락 내부 원자적 처리)
    */
   async toggleVote(id) {
     const existing = this.state.data.restaurants.find((r) => r.id === id);
@@ -467,37 +674,62 @@ export class TripStore {
     if (idx >= 0) optimisticVotes.splice(idx, 1);
     else optimisticVotes.push(me);
 
-    this._mergeItem('restaurants', { ...existing, votes: optimisticVotes });
+    this._mergeItem('restaurants', { ...existing, votes: optimisticVotes }, { silent: true });
 
-    const res = await this._runMutation(() =>
-      this.client.toggleVote({ id, user: me, pin: this.state.pin })
+    return this._runMutation(
+      () => this.client.toggleVote({ id, user: me, pin: this.state.pin }),
+      {
+        onSuccess: (res) => {
+          if (res.item) {
+            this._mergeItem('restaurants', res.item, { silent: true });
+          }
+        },
+        onRollback: () => {
+          this._mergeItem('restaurants', snapshot, { silent: true });
+        }
+      }
     );
-    if (res && res.ok && res.item) {
-      this._mergeItem('restaurants', res.item);
-    } else {
-      this._mergeItem('restaurants', snapshot);
-    }
-    return res;
   }
 
   async deleteRestaurant(id) {
-    const prev = [...this.state.data.restaurants];
-    this.state.data = { ...this.state.data, restaurants: prev.filter((r) => r.id !== id) };
-    this.emit();
+    const prevList = [...this.state.data.restaurants];
+    this.state.data = { ...this.state.data, restaurants: prevList.filter((r) => r.id !== id) };
 
-    const res = await this._runMutation(() =>
-      this.client.deleteRestaurant({ id, user: this.state.userName, pin: this.state.pin })
+    return this._runMutation(
+      () => this.client.deleteRestaurant({ id, user: this.state.userName, pin: this.state.pin }),
+      {
+        onRollback: () => {
+          this.state.data = { ...this.state.data, restaurants: prevList };
+        }
+      }
     );
-    if (!res || !res.ok) {
-      this.state.data = { ...this.state.data, restaurants: prev };
-      this.emit();
-    }
-    return res;
   }
 
   async promoteRestaurantToSchedule({ restaurantId, day, time, title, memo }) {
-    const res = await this._runMutation(() =>
-      this.client.promoteRestaurantToSchedule({
+    const prevSchedule = [...this.state.data.schedule];
+    const rest = this.state.data.restaurants.find((r) => r.id === restaurantId);
+    const tempId = generateClientId('sch');
+
+    if (rest) {
+      const optimisticSchedule = normalizeScheduleItem({
+        id: tempId,
+        day: Number(day) || 1,
+        time: time || '12:30',
+        category: rest.slot === 'cafe' || rest.slot === 'place_cafe' ? 'cafe' : 'meal',
+        status: 'confirmed',
+        title: title || rest.name,
+        place: rest.name,
+        mapUrl: rest.mapUrl || '',
+        memo: memo || rest.memo || '',
+        version: 1,
+        updatedBy: this.state.userName,
+        updatedAt: new Date().toISOString()
+      });
+      this._mergeItem('schedule', optimisticSchedule, { silent: true });
+    }
+
+    return this._runMutation(
+      () => this.client.promoteRestaurantToSchedule({
         restaurantId,
         day,
         time,
@@ -505,34 +737,78 @@ export class TripStore {
         memo,
         user: this.state.userName,
         pin: this.state.pin
-      })
+      }),
+      {
+        onSuccess: (res) => {
+          if (res.item) {
+            this._mergeItem('schedule', res.item, { replaceId: tempId, silent: true });
+          }
+        },
+        onRollback: () => {
+          this.state.data = { ...this.state.data, schedule: prevSchedule };
+        }
+      }
     );
-    if (res && res.ok && res.item) {
-      this._mergeItem('schedule', res.item);
-    }
-    return res;
   }
 
   async upsertChecklist(item, { expectedVersion, force = false } = {}) {
-    const res = await this._runMutation(() =>
-      this.client.upsertChecklist({
-        item,
+    const prevList = [...this.state.data.checklist];
+    const existing = item.id ? prevList.find((c) => c.id === item.id) : null;
+    const clientId = existing ? existing.id : (item.id || generateClientId('chk'));
+
+    const optimisticItem = {
+      category: 'memo',
+      text: '',
+      checked: false,
+      checkedBy: '',
+      version: 1,
+      ...(existing || {}),
+      ...item,
+      id: clientId,
+      updatedBy: this.state.userName,
+      updatedAt: new Date().toISOString()
+    };
+
+    // 0ms 낙관적 반영
+    this._mergeItem('checklist', optimisticItem, { silent: true });
+
+    const payloadItem = { ...item, id: clientId };
+
+    return this._runMutation(
+      () => this.client.upsertChecklist({
+        item: payloadItem,
         expectedVersion,
         force,
         user: this.state.userName,
         pin: this.state.pin
-      })
+      }),
+      {
+        onSuccess: (res) => {
+          if (res.item) {
+            this._mergeItem('checklist', res.item, { replaceId: clientId, silent: true });
+          }
+        },
+        onConflict: (res) => {
+          if (res.latestItem) {
+            this._mergeItem('checklist', res.latestItem, { replaceId: clientId, silent: true });
+          } else {
+            this.state.data = { ...this.state.data, checklist: prevList };
+          }
+        },
+        onRollback: () => {
+          this.state.data = { ...this.state.data, checklist: prevList };
+        }
+      }
     );
-    if (res && res.ok && res.item) {
-      this._mergeItem('checklist', res.item);
-    } else if (res && res.conflict && res.latestItem) {
-      this._mergeItem('checklist', res.latestItem);
-    }
-    return res;
+  }
+
+  // 호환 별칭
+  saveChecklist(item, opts) {
+    return this.upsertChecklist(item, opts);
   }
 
   /**
-   * 체크리스트 원탭 낙관적 토글
+   * 체크리스트 원탭 0ms 낙관적 토글
    */
   async toggleChecklist(id) {
     const existing = this.state.data.checklist.find((c) => c.id === id);
@@ -545,41 +821,47 @@ export class TripStore {
       ...existing,
       checked: nextChecked,
       checkedBy: nextChecked ? me : ''
-    });
+    }, { silent: true });
 
-    const res = await this._runMutation(() =>
-      this.client.toggleChecklist({ id, checked: nextChecked, user: me, pin: this.state.pin })
+    return this._runMutation(
+      () => this.client.toggleChecklist({ id, checked: nextChecked, user: me, pin: this.state.pin }),
+      {
+        onSuccess: (res) => {
+          if (res.item) {
+            this._mergeItem('checklist', res.item, { silent: true });
+          }
+        },
+        onRollback: () => {
+          this._mergeItem('checklist', snapshot, { silent: true });
+        }
+      }
     );
-    if (res && res.ok && res.item) {
-      this._mergeItem('checklist', res.item);
-    } else {
-      this._mergeItem('checklist', snapshot);
-    }
-    return res;
   }
 
   async deleteChecklist(id) {
-    const prev = [...this.state.data.checklist];
-    this.state.data = { ...this.state.data, checklist: prev.filter((c) => c.id !== id) };
-    this.emit();
+    const prevList = [...this.state.data.checklist];
+    this.state.data = { ...this.state.data, checklist: prevList.filter((c) => c.id !== id) };
 
-    const res = await this._runMutation(() =>
-      this.client.deleteChecklist({ id, user: this.state.userName, pin: this.state.pin })
+    return this._runMutation(
+      () => this.client.deleteChecklist({ id, user: this.state.userName, pin: this.state.pin }),
+      {
+        onRollback: () => {
+          this.state.data = { ...this.state.data, checklist: prevList };
+        }
+      }
     );
-    if (!res || !res.ok) {
-      this.state.data = { ...this.state.data, checklist: prev };
-      this.emit();
-    }
-    return res;
   }
 
-  _mergeItem(collection, item) {
+  _mergeItem(collection, item, { replaceId = null, silent = false } = {}) {
     const normalizedItem = collection === 'schedule'
       ? normalizeScheduleItem(item)
       : collection === 'restaurants'
         ? normalizeRestaurantItem(item)
         : item;
-    const list = [...(this.state.data[collection] || [])];
+    let list = [...(this.state.data[collection] || [])];
+    if (replaceId && replaceId !== normalizedItem.id) {
+      list = list.filter((x) => x.id !== replaceId);
+    }
     const idx = list.findIndex((x) => x.id === normalizedItem.id);
     if (idx >= 0) {
       list[idx] = normalizedItem;
@@ -587,7 +869,9 @@ export class TripStore {
       list.push(normalizedItem);
     }
     this.state.data = { ...this.state.data, [collection]: list };
-    this.emit();
+    if (!silent) {
+      this.emit();
+    }
   }
 }
 
