@@ -2,8 +2,8 @@
  * 앱 진입점 (부트스트랩, 이벤트 위임, 가시성 기반 실시간 동기화, Code.gs 로드 & 복사)
  */
 
-import { TripStore } from './store.js';
-import { buildShareLink, isValidAppsScriptUrl } from './share.js';
+import { TripStore } from './store.js?v=2';
+import { buildShareLink, isValidAppsScriptUrl } from './share.js?v=2';
 import {
   renderApp,
   renderScheduleModal,
@@ -15,7 +15,7 @@ import {
   renderConflictModal,
   renderPinPromptModal,
   showToast
-} from './ui.js';
+} from './ui.js?v=2';
 
 const store = new TripStore();
 const appRoot = document.getElementById('app');

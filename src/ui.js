@@ -16,8 +16,8 @@ import {
   formatTripDateRange,
   buildNaverMapUrl,
   buildKakaoMapUrl
-} from './constants.js';
-import { escapeHtml, buildShareLink } from './share.js';
+} from './constants.js?v=2';
+import { escapeHtml, buildShareLink } from './share.js?v=2';
 
 export function showToast(message, type = 'default') {
   const root = document.getElementById('toast-root');

@@ -2,9 +2,9 @@
  * 중앙 상태 스토어 + 5초 실시간 폴링 + 낙관적 UI(Optimistic Updates) + 충돌 처리
  */
 
-import { AppsScriptClient, LocalDemoClient } from './api.js';
-import { DEFAULT_USER_NAME, DEFAULT_API_URL } from './constants.js';
-import { STORAGE_KEYS, parseShareHash, isValidAppsScriptUrl } from './share.js';
+import { AppsScriptClient, LocalDemoClient } from './api.js?v=2';
+import { DEFAULT_USER_NAME, DEFAULT_API_URL } from './constants.js?v=2';
+import { STORAGE_KEYS, parseShareHash, isValidAppsScriptUrl } from './share.js?v=2';
 
 export const POLL_INTERVAL_MS = 5000;
 
