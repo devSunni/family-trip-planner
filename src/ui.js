@@ -1,0 +1,1120 @@
+/**
+ * UI 렌더링 및 모달 관리 (XSS-safe HTML 렌더링 + 원탭 편집 + 낙관적 UX)
+ */
+
+import {
+  SCHEDULE_CATEGORIES,
+  MEAL_SLOTS,
+  RESTAURANT_TAG_PRESETS,
+  CHECKLIST_CATEGORIES,
+  QUICK_NICKNAMES,
+  TIME_PRESETS,
+  getCategoryMeta,
+  getSlotMeta,
+  getChecklistCategoryMeta,
+  formatDayLabel,
+  formatTripDateRange,
+  buildNaverMapUrl,
+  buildKakaoMapUrl
+} from './constants.js';
+import { escapeHtml, buildShareLink } from './share.js';
+
+export function showToast(message, type = 'default') {
+  const root = document.getElementById('toast-root');
+  if (!root) return;
+  const el = document.createElement('div');
+  el.className = `toast ${type === 'success' ? 'toast-success' : type === 'error' ? 'toast-error' : ''}`;
+  el.textContent = message;
+  root.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transition = 'opacity 0.2s ease';
+    setTimeout(() => el.remove(), 220);
+  }, 2600);
+}
+
+export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {}) {
+  const { data, ui, mode, userName, showNicknameBar, activeUsers, syncStatus, apiUrl, pinProtected } = state;
+  const meta = data.meta || {};
+  const title = meta.title || '우리 가족 2박 3일 여행';
+  const dateRange = formatTripDateRange(meta.startDate);
+  const syncBadge = getSyncBadgeInfo(syncStatus, mode);
+  const onlineList = activeUsers && activeUsers.length > 0 ? activeUsers : [userName];
+
+  const scheduleCount = data.schedule.length;
+  const restCount = data.restaurants.length;
+  const chkPending = data.checklist.filter((c) => !c.checked).length;
+
+  return `
+    <header class="top-header">
+      <div class="header-inner">
+        <div class="header-row-main">
+          <div class="trip-title-wrap">
+            <button type="button" class="trip-title-btn" data-action="open-meta-modal" title="여행 제목·날짜·공지 수정">
+              <h1 class="trip-title">${escapeHtml(title)}</h1>
+              <span class="trip-edit-hint" aria-hidden="true">✏️</span>
+            </button>
+            <div class="trip-subtitle">
+              <span>📅 ${escapeHtml(dateRange)}</span>
+            </div>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="icon-btn user-pill" data-action="open-nickname-modal" title="내 별명 바꾸기">
+              <span>👤</span>
+              <span>${escapeHtml(userName)}</span>
+            </button>
+            ${mode === 'remote' ? `
+              <button type="button" class="icon-btn" data-action="refresh-now" title="지금 새로고침" aria-label="새로고침">
+                🔄
+              </button>
+            ` : ''}
+            <button type="button" class="icon-btn primary-outline" data-action="copy-share-link" title="가족 공유 링크 복사">
+              <span>🔗</span>
+              <span class="hide-xs">공유</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="status-row">
+          <span class="pill ${syncBadge.className}" data-testid="sync-status">
+            <span class="status-dot"></span>
+            ${escapeHtml(syncBadge.label)}
+          </span>
+          ${mode === 'remote' ? `
+            <span class="pill pill-presence" data-testid="presence-pill">
+              👥 현재 접속: ${escapeHtml(onlineList.join(', '))} (${onlineList.length}명)
+            </span>
+          ` : `
+            <span class="pill pill-presence">
+              ✨ 로그인 없이 바로 체험 중
+            </span>
+          `}
+          ${pinProtected ? `<span class="pill pill-sync-demo">🔒 가족 PIN 보호</span>` : ''}
+        </div>
+      </div>
+    </header>
+
+    ${showNicknameBar ? renderNicknameBar(userName) : ''}
+
+    <div class="banner-wrap">
+      ${mode === 'demo' ? `
+        <div class="demo-banner" role="region" aria-label="체험 모드 안내">
+          <div>
+            <strong>체험 모드 (내 기기에만 저장됨)</strong> — 구글 시트를 연결하면 로그인 없이 4명이 실시간 공유됩니다.
+          </div>
+          <button type="button" class="btn btn-sm btn-primary" data-action="switch-tab" data-tab="setup">
+            시트 연결하기 →
+          </button>
+        </div>
+      ` : ''}
+      ${meta.notice ? `
+        <div class="notice-banner">
+          <div>📢 <strong>가족 공지:</strong> ${escapeHtml(meta.notice)}</div>
+          <button type="button" class="btn btn-sm btn-secondary" data-action="open-meta-modal">수정</button>
+        </div>
+      ` : ''}
+    </div>
+
+    <nav class="desktop-tabs" aria-label="주요 메뉴">
+      <button type="button" class="desktop-tab-btn ${ui.activeTab === 'schedule' ? 'active' : ''}" data-action="switch-tab" data-tab="schedule">
+        🗓️ 2박 3일 일정 <span class="tab-count">${scheduleCount}</span>
+      </button>
+      <button type="button" class="desktop-tab-btn ${ui.activeTab === 'restaurants' ? 'active' : ''}" data-action="switch-tab" data-tab="restaurants">
+        🍽️ 식당 후보 & 투표 <span class="tab-count">${restCount}</span>
+      </button>
+      <button type="button" class="desktop-tab-btn ${ui.activeTab === 'checklist' ? 'active' : ''}" data-action="switch-tab" data-tab="checklist">
+        📝 메모 & 체크리스트 <span class="tab-count">${chkPending}</span>
+      </button>
+      <button type="button" class="desktop-tab-btn ${ui.activeTab === 'setup' ? 'active' : ''}" data-action="switch-tab" data-tab="setup">
+        ⚙️ 시트 연동 & 설정
+      </button>
+    </nav>
+
+    <main class="main-content">
+      ${ui.activeTab === 'schedule' ? renderScheduleTab(state) : ''}
+      ${ui.activeTab === 'restaurants' ? renderRestaurantsTab(state) : ''}
+      ${ui.activeTab === 'checklist' ? renderChecklistTab(state) : ''}
+      ${ui.activeTab === 'setup' ? renderSetupTab(state, { codeGsText, codeGsLoaded }) : ''}
+    </main>
+
+    ${ui.activeTab === 'schedule' ? `
+      <button type="button" class="fab-btn" data-action="open-schedule-modal" data-day="${ui.dayFilter === 'all' ? 1 : ui.dayFilter}">
+        ＋ 일정 추가
+      </button>
+    ` : ''}
+    ${ui.activeTab === 'restaurants' ? `
+      <button type="button" class="fab-btn" data-action="open-restaurant-modal">
+        ＋ 식당 추가
+      </button>
+    ` : ''}
+
+    <nav class="mobile-nav" aria-label="하단 메뉴">
+      <button type="button" class="mobile-nav-btn ${ui.activeTab === 'schedule' ? 'active' : ''}" data-action="switch-tab" data-tab="schedule">
+        <span class="nav-icon">🗓️</span>
+        <span>일정</span>
+      </button>
+      <button type="button" class="mobile-nav-btn ${ui.activeTab === 'restaurants' ? 'active' : ''}" data-action="switch-tab" data-tab="restaurants">
+        <span class="nav-icon">🍽️</span>
+        <span>식당 투표</span>
+      </button>
+      <button type="button" class="mobile-nav-btn ${ui.activeTab === 'checklist' ? 'active' : ''}" data-action="switch-tab" data-tab="checklist">
+        <span class="nav-icon">📝</span>
+        <span>메모·체크</span>
+      </button>
+      <button type="button" class="mobile-nav-btn ${ui.activeTab === 'setup' ? 'active' : ''}" data-action="switch-tab" data-tab="setup">
+        <span class="nav-icon">⚙️</span>
+        <span>시트 연동</span>
+      </button>
+    </nav>
+  `;
+}
+
+function getSyncBadgeInfo(syncStatus, mode) {
+  if (mode === 'demo') {
+    return { label: '체험 모드 (로컬 저장)', className: 'pill-sync-demo' };
+  }
+  switch (syncStatus) {
+    case 'saving':
+      return { label: '저장 중...', className: 'pill-sync-saving' };
+    case 'syncing':
+      return { label: '실시간 동기화 중', className: 'pill-sync-syncing' };
+    case 'synced':
+      return { label: '동기화 완료 · 실시간', className: 'pill-sync-synced' };
+    case 'offline':
+      return { label: '오프라인 / 자동 재시도', className: 'pill-sync-offline' };
+    case 'error':
+      return { label: '연결 확인 필요', className: 'pill-sync-error' };
+    default:
+      return { label: '실시간 동기화 중', className: 'pill-sync-syncing' };
+  }
+}
+
+function renderNicknameBar(currentName) {
+  return `
+    <div class="nickname-bar">
+      <div class="nickname-bar-card">
+        <div class="nickname-bar-head">
+          <div>
+            👋 누가 보고 있나요?
+            <span class="nickname-bar-sub">선택 안 해도 바로 편집 가능해요 (현재: ${escapeHtml(currentName)})</span>
+          </div>
+          <button type="button" class="btn btn-sm btn-secondary" data-action="dismiss-nickname-bar" aria-label="별명 선택 닫기">
+            닫기
+          </button>
+        </div>
+        <div class="nickname-chips">
+          ${QUICK_NICKNAMES.map((name) => `
+            <button type="button" class="chip-btn ${currentName === name ? 'active' : ''}" data-action="pick-nickname" data-name="${escapeHtml(name)}">
+              ${escapeHtml(name)}
+            </button>
+          `).join('')}
+          <form class="nickname-inline-form" data-form="inline-nickname">
+            <input type="text" name="nickname" class="nickname-inline-input" placeholder="직접 입력 (예: 큰딸네)" maxlength="24" autocomplete="off">
+            <button type="submit" class="btn btn-sm btn-primary">적용</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+/* ===========================
+ * Tab 1: 2박 3일 일정
+ * =========================== */
+
+function renderScheduleTab(state) {
+  const { data, ui } = state;
+  const startDate = data.meta?.startDate || '';
+  const daysToShow = ui.dayFilter === 'all' ? [1, 2, 3] : [Number(ui.dayFilter)];
+
+  return `
+    <div class="section-toolbar">
+      <div class="filter-pills" role="tablist" aria-label="일차 필터">
+        <button type="button" class="filter-pill ${ui.dayFilter === 'all' ? 'active' : ''}" data-action="filter-day" data-day="all">
+          전체 보기
+        </button>
+        ${[1, 2, 3].map((d) => `
+          <button type="button" class="filter-pill ${Number(ui.dayFilter) === d ? 'active' : ''}" data-action="filter-day" data-day="${d}">
+            ${escapeHtml(formatDayLabel(startDate, d))}
+          </button>
+        `).join('')}
+      </div>
+      <button type="button" class="btn btn-primary btn-sm desktop-only-btn" data-action="open-schedule-modal" data-day="${ui.dayFilter === 'all' ? 1 : ui.dayFilter}">
+        ＋ 일정 추가
+      </button>
+    </div>
+
+    <div class="schedule-board ${ui.dayFilter === 'all' ? 'is-all-days' : ''}">
+      ${daysToShow.map((day) => renderDayColumn(day, startDate, data.schedule)).join('')}
+    </div>
+  `;
+}
+
+function renderDayColumn(day, startDate, allSchedule) {
+  const items = allSchedule
+    .filter((item) => Number(item.day) === day)
+    .sort((a, b) => String(a.time || '99:99').localeCompare(String(b.time || '99:99')));
+
+  return `
+    <section class="day-column" aria-label="${day}일차 일정">
+      <div class="day-column-header">
+        <div class="day-column-title">
+          <span class="day-badge">${day}</span>
+          <span>${escapeHtml(formatDayLabel(startDate, day))}</span>
+        </div>
+        <button type="button" class="btn btn-sm btn-secondary" data-action="open-schedule-modal" data-day="${day}">
+          ＋ 추가
+        </button>
+      </div>
+
+      ${items.length === 0 ? `
+        <div class="empty-state">
+          <div class="empty-state-icon">🗓️</div>
+          <div>아직 등록된 일정이 없어요.</div>
+          <div style="margin-top:8px;">
+            <button type="button" class="btn btn-sm btn-primary" data-action="open-schedule-modal" data-day="${day}">
+              시간·제목만 적어 바로 추가
+            </button>
+          </div>
+        </div>
+      ` : items.map((item) => renderScheduleCard(item)).join('')}
+    </section>
+  `;
+}
+
+function renderScheduleCard(item) {
+  const cat = getCategoryMeta(item.category);
+  const isCandidate = item.status === 'candidate';
+  const query = item.place || item.title;
+  const naverUrl = buildNaverMapUrl(query, item.mapUrl);
+  const kakaoUrl = buildKakaoMapUrl(query, item.mapUrl);
+
+  return `
+    <article class="card card-clickable schedule-card ${isCandidate ? 'is-candidate' : ''}" data-action="edit-schedule" data-id="${escapeHtml(item.id)}">
+      <div class="card-top">
+        <div class="card-badges">
+          <span class="time-badge">${escapeHtml(item.time || '10:00')}</span>
+          <span class="cat-badge">${cat.icon} ${escapeHtml(cat.label)}</span>
+        </div>
+        <button
+          type="button"
+          class="status-toggle-btn ${isCandidate ? 'candidate' : 'confirmed'}"
+          data-action="toggle-schedule-status"
+          data-id="${escapeHtml(item.id)}"
+          data-stop-prop="1"
+          title="탭해서 확정/후보 전환"
+        >
+          ${isCandidate ? '⏳ 후보' : '✅ 확정'}
+        </button>
+      </div>
+
+      <h3 class="card-title">${escapeHtml(item.title)}</h3>
+      ${item.place ? `<div class="card-place">📍 ${escapeHtml(item.place)}</div>` : ''}
+      ${item.memo ? `<p class="card-memo">${escapeHtml(item.memo)}</p>` : ''}
+
+      <div class="card-footer">
+        <div class="map-links">
+          <a class="map-link naver" href="${escapeHtml(naverUrl)}" target="_blank" rel="noopener noreferrer" data-stop-prop="1">
+            N 네이버지도
+          </a>
+          <a class="map-link kakao" href="${escapeHtml(kakaoUrl)}" target="_blank" rel="noopener noreferrer" data-stop-prop="1">
+            K 카카오맵
+          </a>
+        </div>
+        <span class="meta-attr">
+          ${item.updatedBy ? `${escapeHtml(item.updatedBy)} 수정` : ''} · 탭하여 편집
+        </span>
+      </div>
+    </article>
+  `;
+}
+
+/* ===========================
+ * Tab 2: 식당 후보 & 투표
+ * =========================== */
+
+function renderRestaurantsTab(state) {
+  const { data, ui, userName } = state;
+  let list = [...data.restaurants];
+  if (ui.slotFilter !== 'all') {
+    list = list.filter((r) => r.slot === ui.slotFilter);
+  }
+  if (ui.restaurantSort === 'votes') {
+    list.sort((a, b) => (b.votes?.length || 0) - (a.votes?.length || 0) || String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  } else {
+    list.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  }
+
+  return `
+    <div class="section-toolbar">
+      <div class="filter-pills" role="tablist" aria-label="식사 시간대 필터">
+        ${MEAL_SLOTS.map((slot) => `
+          <button type="button" class="filter-pill ${ui.slotFilter === slot.id ? 'active' : ''}" data-action="filter-slot" data-slot="${slot.id}">
+            ${escapeHtml(slot.short)}
+          </button>
+        `).join('')}
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button type="button" class="btn btn-sm ${ui.restaurantSort === 'votes' ? 'btn-primary' : 'btn-secondary'}" data-action="sort-restaurants" data-sort="votes">
+          🔥 인기순
+        </button>
+        <button type="button" class="btn btn-sm ${ui.restaurantSort === 'latest' ? 'btn-primary' : 'btn-secondary'}" data-action="sort-restaurants" data-sort="latest">
+          🕒 최신순
+        </button>
+      </div>
+    </div>
+
+    ${list.length === 0 ? `
+      <div class="empty-state">
+        <div class="empty-state-icon">🍽️</div>
+        <div>등록된 식당 후보가 아직 없어요.</div>
+        <div style="margin-top:8px;">
+          <button type="button" class="btn btn-primary btn-sm" data-action="open-restaurant-modal">
+            식당 이름만 적어 바로 후보 올리기
+          </button>
+        </div>
+      </div>
+    ` : `
+      <div class="restaurant-grid">
+        ${list.map((r) => renderRestaurantCard(r, userName)).join('')}
+      </div>
+    `}
+  `;
+}
+
+function renderRestaurantCard(rest, userName) {
+  const slot = getSlotMeta(rest.slot);
+  const votes = Array.isArray(rest.votes) ? rest.votes : [];
+  const hasVoted = votes.includes(userName);
+  const naverUrl = buildNaverMapUrl(rest.name, rest.mapUrl);
+  const kakaoUrl = buildKakaoMapUrl(rest.name, rest.mapUrl);
+
+  return `
+    <article class="card card-clickable restaurant-card" data-action="edit-restaurant" data-id="${escapeHtml(rest.id)}">
+      <div class="restaurant-head">
+        <div style="min-width:0;flex:1;">
+          <span class="slot-badge">${escapeHtml(slot.label)}</span>
+          <h3 class="card-title">${escapeHtml(rest.name)}</h3>
+          ${(rest.menu || rest.price) ? `
+            <div class="card-place">
+              ${rest.menu ? `<span>🍴 ${escapeHtml(rest.menu)}</span>` : ''}
+              ${rest.price ? `<span>· 💵 ${escapeHtml(rest.price)}</span>` : ''}
+            </div>
+          ` : ''}
+        </div>
+        <button
+          type="button"
+          class="vote-btn ${hasVoted ? 'voted' : ''}"
+          data-action="toggle-vote"
+          data-id="${escapeHtml(rest.id)}"
+          data-stop-prop="1"
+          aria-pressed="${hasVoted ? 'true' : 'false'}"
+          title="투표하기"
+        >
+          <span class="vote-num">👍 ${votes.length}</span>
+          <span class="vote-lbl">${hasVoted ? '투표됨' : '투표'}</span>
+        </button>
+      </div>
+
+      ${rest.tags && rest.tags.length > 0 ? `
+        <div class="tag-list">
+          ${rest.tags.map((t) => `<span class="tag-chip">#${escapeHtml(t)}</span>`).join('')}
+        </div>
+      ` : ''}
+
+      ${rest.memo ? `<p class="card-memo">${escapeHtml(rest.memo)}</p>` : ''}
+
+      <div class="voter-row">
+        <span>투표한 가족:</span>
+        ${votes.length > 0
+          ? votes.map((v) => `<span class="voter-pill">${escapeHtml(v)}</span>`).join('')
+          : `<span class="meta-attr">아직 없음 · 첫 투표를 눌러보세요!</span>`
+        }
+      </div>
+
+      <div class="card-footer">
+        <div class="map-links">
+          <a class="map-link naver" href="${escapeHtml(naverUrl)}" target="_blank" rel="noopener noreferrer" data-stop-prop="1">N 네이버지도</a>
+          <a class="map-link kakao" href="${escapeHtml(kakaoUrl)}" target="_blank" rel="noopener noreferrer" data-stop-prop="1">K 카카오맵</a>
+        </div>
+        <button
+          type="button"
+          class="btn btn-sm btn-accent"
+          data-action="open-promote-modal"
+          data-id="${escapeHtml(rest.id)}"
+          data-stop-prop="1"
+        >
+          🗓️ 일정에 확정 반영
+        </button>
+      </div>
+    </article>
+  `;
+}
+
+/* ===========================
+ * Tab 3: 메모 & 체크리스트
+ * =========================== */
+
+function renderChecklistTab(state) {
+  const { data, ui } = state;
+  const all = data.checklist || [];
+  const filtered = ui.checklistFilter === 'all'
+    ? all
+    : all.filter((c) => c.category === ui.checklistFilter);
+
+  const doneCount = filtered.filter((c) => c.checked).length;
+  const totalCount = filtered.length;
+  const pct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
+
+  const sorted = [...filtered].sort((a, b) => Number(a.checked) - Number(b.checked));
+
+  return `
+    <div class="section-toolbar">
+      <div class="filter-pills" role="tablist" aria-label="메모 분류 필터">
+        ${CHECKLIST_CATEGORIES.map((cat) => `
+          <button type="button" class="filter-pill ${ui.checklistFilter === cat.id ? 'active' : ''}" data-action="filter-checklist" data-category="${cat.id}">
+            ${cat.icon} ${escapeHtml(cat.label)}
+          </button>
+        `).join('')}
+      </div>
+      <span class="meta-attr" style="font-weight:700;">완료 ${doneCount} / ${totalCount} (${pct}%)</span>
+    </div>
+
+    <div class="progress-bar-wrap" aria-label="체크리스트 진행률">
+      <div class="progress-bar-fill" style="width:${pct}%"></div>
+    </div>
+
+    <form class="quick-add-box" data-form="quick-checklist">
+      <select name="category" aria-label="분류">
+        ${CHECKLIST_CATEGORIES.filter((c) => c.id !== 'all').map((cat) => `
+          <option value="${cat.id}" ${ui.checklistFilter === cat.id ? 'selected' : ''}>${cat.icon} ${escapeHtml(cat.label)}</option>
+        `).join('')}
+      </select>
+      <input
+        type="text"
+        name="text"
+        placeholder="준비물, 숙소 메모, 회비 내역 입력 후 Enter로 바로 추가!"
+        maxlength="400"
+        required
+        autocomplete="off"
+      >
+      <button type="submit" class="btn btn-primary">추가</button>
+    </form>
+
+    ${sorted.length === 0 ? `
+      <div class="empty-state">
+        <div class="empty-state-icon">📝</div>
+        <div>등록된 메모나 체크리스트가 없어요. 위 입력칸에서 바로 추가해 보세요!</div>
+      </div>
+    ` : `
+      <div class="checklist-list">
+        ${sorted.map((item) => {
+          const cat = getChecklistCategoryMeta(item.category);
+          return `
+            <div class="checklist-item ${item.checked ? 'is-checked' : ''}">
+              <button
+                type="button"
+                class="check-toggle-btn ${item.checked ? 'checked' : ''}"
+                data-action="toggle-checklist"
+                data-id="${escapeHtml(item.id)}"
+                aria-label="완료 토글"
+              >
+                ${item.checked ? '✓' : ''}
+              </button>
+              <div class="checklist-body" data-action="edit-checklist" data-id="${escapeHtml(item.id)}">
+                <div class="checklist-text">${escapeHtml(item.text)}</div>
+                <div class="checklist-meta">
+                  <span class="cat-badge">${cat.icon} ${escapeHtml(cat.label)}</span>
+                  ${item.updatedBy ? `<span>작성: ${escapeHtml(item.updatedBy)}</span>` : ''}
+                  ${item.checked && item.checkedBy ? `<span>· 체크: ${escapeHtml(item.checkedBy)}</span>` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                class="btn btn-sm btn-secondary"
+                data-action="delete-checklist"
+                data-id="${escapeHtml(item.id)}"
+                aria-label="삭제"
+                title="삭제"
+              >
+                🗑️
+              </button>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `}
+  `;
+}
+
+/* ===========================
+ * Tab 4: 시트 연동 & 설정
+ * =========================== */
+
+function renderSetupTab(state, { codeGsText, codeGsLoaded }) {
+  const { mode, apiUrl, pin, pinProtected, errorMessage } = state;
+  const pageUrl = typeof window !== 'undefined' ? window.location.href : '';
+  const shareUrl = apiUrl ? buildShareLink(pageUrl, apiUrl) : '';
+
+  return `
+    <div class="setup-grid">
+      <section class="setup-card">
+        <h2>🔗 구글 시트 실시간 연결</h2>
+        <p class="setup-desc">
+          구글 시트를 한 번만 연결하면 <strong>로그인 없이 링크 하나로</strong> 가족 4명이 동시에 일정·식당·체크리스트를 편집할 수 있어요.
+        </p>
+
+        ${errorMessage ? `
+          <div class="highlight-box" style="background:#FEE2E2;border-color:#FCA5A5;color:#991B1B;">
+            ⚠️ ${escapeHtml(errorMessage)}
+          </div>
+        ` : ''}
+
+        <form data-form="connect-sheet">
+          <div class="form-group">
+            <label class="form-label" for="setup-api-url">
+              Apps Script 웹 앱 URL <span class="req">*</span>
+            </label>
+            <input
+              id="setup-api-url"
+              name="apiUrl"
+              type="url"
+              class="form-input"
+              placeholder="https://script.google.com/macros/s/.../exec"
+              value="${escapeHtml(apiUrl)}"
+              required
+            >
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="setup-pin">
+              가족 비밀번호 (PIN) <span class="opt">선택 사항 · 기본 OFF (비워두면 링크 클릭 즉시 열림)</span>
+            </label>
+            <input
+              id="setup-pin"
+              name="pin"
+              type="password"
+              class="form-input"
+              placeholder="설정된 경우에만 입력 (기본은 비워두기)"
+              value="${escapeHtml(pin)}"
+              autocomplete="off"
+            >
+          </div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="submit" class="btn btn-primary">연결 테스트 & 저장</button>
+            ${mode === 'remote' ? `
+              <button type="button" class="btn btn-secondary" data-action="disconnect-sheet">체험 모드로 전환</button>
+            ` : `
+              <button type="button" class="btn btn-secondary" data-action="reset-demo">체험 샘플 초기화</button>
+            `}
+          </div>
+        </form>
+
+        <hr style="border:none;border-top:1px solid var(--border);margin:18px 0;">
+
+        <h2>👨‍👩‍👧‍👦 가족 공유 링크 (카톡방에 바로 공유)</h2>
+        <p class="setup-desc">
+          ${mode === 'remote'
+            ? '이 링크를 가족 단톡방에 올리면 다른 가족은 설정이나 구글 로그인 없이 바로 함께 편집할 수 있어요!'
+            : '먼저 위에서 구글 시트 웹 앱 URL을 연결하면 자동 연결 공유 링크가 생성됩니다.'}
+          ${pinProtected ? '<br>🔒 보안상 링크에는 PIN이 포함되지 않으며, 접속 시 PIN만 한 번 입력합니다.' : ''}
+        </p>
+
+        <div class="share-box">
+          <input
+            type="text"
+            class="form-input"
+            readonly
+            value="${escapeHtml(shareUrl || (typeof window !== 'undefined' ? window.location.href.split('#')[0] : ''))}"
+            aria-label="공유 링크"
+          >
+          <button type="button" class="btn btn-accent" data-action="copy-share-link">
+            📋 링크 복사
+          </button>
+        </div>
+
+        ${mode === 'remote' ? `
+          <hr style="border:none;border-top:1px solid var(--border);margin:18px 0;">
+          <h2>🔒 시트 PIN 보호 설정 <span style="font-size:0.8rem;font-weight:500;color:var(--text-muted);">(선택 사항 · 기본 꺼짐)</span></h2>
+          <p class="setup-desc">
+            현재 상태: <strong>${pinProtected ? 'PIN 보호 켜짐' : '꺼짐 (링크 클릭 즉시 입장)'}</strong>
+          </p>
+          <form data-form="update-sheet-pin" style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input type="text" name="newPin" class="form-input" style="flex:1;min-width:150px;" placeholder="새 PIN 입력 (비우고 저장하면 해제)" maxlength="20" autocomplete="off">
+            <button type="submit" class="btn btn-secondary">PIN 저장/해제</button>
+          </form>
+        ` : ''}
+      </section>
+
+      <section class="setup-card">
+        <h2>📋 3분 만에 구글 시트 백엔드 만들기</h2>
+        <ol class="step-list">
+          <li><strong>구글 시트 새로 만들기:</strong> Google Drive에서 새 스프레드시트를 만듭니다. (탭/헤더는 자동 생성됩니다!)</li>
+          <li><strong>Apps Script 붙여넣기:</strong> 상단 메뉴 <code>확장 프로그램 &gt; Apps Script</code>를 열고, 기본 코드를 모두 지운 뒤 아래 <strong>Code.gs</strong> 전체를 붙여넣고 저장(Ctrl+S)합니다.</li>
+          <li><strong>웹 앱으로 배포하기:</strong> 우측 상단 <code>배포 &gt; 새 배포</code> → 유형 <strong>웹 앱</strong> 선택 → URL(<code>.../exec</code>)을 복사해 왼쪽 칸에 붙여넣으면 끝!</li>
+        </ol>
+
+        <div class="highlight-box">
+          ⭐ <strong>무로그인 공유 핵심 설정:</strong> 배포 화면에서<br>
+          • <strong>다음 사용자 권한으로 실행:</strong> <code>나 (본인 계정)</code><br>
+          • <strong>액세스 권한이 있는 사용자:</strong> 반드시 <code>모든 사용자 (Anyone)</code> 선택!<br>
+          그래야 다른 가족이 구글 로그인 없이 카톡 링크만 눌러 바로 수정·투표할 수 있어요.
+        </div>
+
+        <div class="code-viewer-head">
+          <strong>apps-script/Code.gs</strong>
+          <button type="button" class="btn btn-sm btn-primary" data-action="copy-code-gs">
+            📄 Code.gs 전체 복사
+          </button>
+        </div>
+        <pre class="code-pre" id="code-gs-preview">${escapeHtml(codeGsLoaded ? codeGsText : 'Code.gs 불러오는 중...')}</pre>
+      </section>
+    </div>
+  `;
+}
+
+/* ===========================
+ * Modals
+ * =========================== */
+
+export function renderScheduleModal(item = null, defaultDay = 1) {
+  const isEdit = Boolean(item && item.id);
+  const data = item || {
+    day: defaultDay,
+    time: '10:00',
+    category: 'tour',
+    status: 'confirmed',
+    title: '',
+    place: '',
+    mapUrl: '',
+    memo: ''
+  };
+
+  return `
+    <div class="modal-backdrop" data-modal-backdrop="1">
+      <div class="modal-panel" role="dialog" aria-modal="true" aria-label="${isEdit ? '일정 수정' : '새 일정 추가'}">
+        <div class="modal-header">
+          <h2 class="modal-title">${isEdit ? '🗓️ 일정 수정' : '🗓️ 새 일정 추가'}</h2>
+          <button type="button" class="modal-close" data-action="close-modal" aria-label="닫기">✕</button>
+        </div>
+        <form data-form="save-schedule">
+          <input type="hidden" name="id" value="${escapeHtml(data.id || '')}">
+          <input type="hidden" name="version" value="${escapeHtml(data.version || '')}">
+
+          <div class="form-row-2">
+            <div class="form-group">
+              <label class="form-label" for="sch-day">일차</label>
+              <select id="sch-day" name="day" class="form-select">
+                <option value="1" ${Number(data.day) === 1 ? 'selected' : ''}>1일차</option>
+                <option value="2" ${Number(data.day) === 2 ? 'selected' : ''}>2일차</option>
+                <option value="3" ${Number(data.day) === 3 ? 'selected' : ''}>3일차</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="sch-time">시간 <span class="req">*</span></label>
+              <input id="sch-time" name="time" type="time" class="form-input" value="${escapeHtml(data.time || '10:00')}" required>
+            </div>
+          </div>
+
+          <div class="preset-row" style="margin-top:-6px;margin-bottom:12px;">
+            ${TIME_PRESETS.map((t) => `
+              <button type="button" class="preset-chip" data-action="set-time-preset" data-target="sch-time" data-time="${t}">${t}</button>
+            `).join('')}
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="sch-title">일정 제목 <span class="req">*</span></label>
+            <input id="sch-title" name="title" type="text" class="form-input" placeholder="예: 경포해변 산책, 점심 식사" value="${escapeHtml(data.title || '')}" maxlength="100" required autofocus>
+          </div>
+
+          <div class="form-row-2">
+            <div class="form-group">
+              <label class="form-label" for="sch-cat">분류 <span class="opt">선택</span></label>
+              <select id="sch-cat" name="category" class="form-select">
+                ${SCHEDULE_CATEGORIES.map((c) => `
+                  <option value="${c.id}" ${data.category === c.id ? 'selected' : ''}>${c.icon} ${c.label}</option>
+                `).join('')}
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="sch-status">상태</label>
+              <select id="sch-status" name="status" class="form-select">
+                <option value="confirmed" ${data.status !== 'candidate' ? 'selected' : ''}>✅ 확정</option>
+                <option value="candidate" ${data.status === 'candidate' ? 'selected' : ''}>⏳ 후보</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="sch-place">장소 이름 <span class="opt">선택 (지도 검색에 사용)</span></label>
+            <input id="sch-place" name="place" type="text" class="form-input" placeholder="예: 강릉 초당순두부마을" value="${escapeHtml(data.place || '')}" maxlength="120">
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="sch-map">지도 링크 <span class="opt">선택 (비워두면 자동 검색)</span></label>
+            <input id="sch-map" name="mapUrl" type="url" class="form-input" placeholder="https://naver.me/... 또는 카카오맵 URL" value="${escapeHtml(data.mapUrl || '')}">
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="sch-memo">메모 <span class="opt">선택</span></label>
+            <textarea id="sch-memo" name="memo" class="form-textarea" placeholder="주차 팁, 예약 시간, 준비물 등" maxlength="600">${escapeHtml(data.memo || '')}</textarea>
+          </div>
+
+          <div class="modal-footer">
+            ${isEdit ? `
+              <button type="button" class="btn btn-danger btn-sm" data-action="delete-schedule" data-id="${escapeHtml(data.id)}">삭제</button>
+            ` : '<span></span>'}
+            <div class="modal-footer-right">
+              <button type="button" class="btn btn-secondary" data-action="close-modal">취소</button>
+              <button type="submit" class="btn btn-primary">저장</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+export function renderRestaurantModal(item = null, defaultSlot = 'd1_lunch') {
+  const isEdit = Boolean(item && item.id);
+  const data = item || {
+    slot: defaultSlot === 'all' ? 'd1_lunch' : defaultSlot,
+    name: '',
+    menu: '',
+    price: '',
+    tags: [],
+    mapUrl: '',
+    memo: ''
+  };
+  const selectedTags = new Set(Array.isArray(data.tags) ? data.tags : []);
+  const extraTags = (data.tags || []).filter((t) => !RESTAURANT_TAG_PRESETS.includes(t));
+
+  return `
+    <div class="modal-backdrop" data-modal-backdrop="1">
+      <div class="modal-panel" role="dialog" aria-modal="true" aria-label="${isEdit ? '식당 수정' : '식당 후보 추가'}">
+        <div class="modal-header">
+          <h2 class="modal-title">${isEdit ? '🍽️ 식당 정보 수정' : '🍽️ 식당 후보 올리기'}</h2>
+          <button type="button" class="modal-close" data-action="close-modal" aria-label="닫기">✕</button>
+        </div>
+        <form data-form="save-restaurant">
+          <input type="hidden" name="id" value="${escapeHtml(data.id || '')}">
+          <input type="hidden" name="version" value="${escapeHtml(data.version || '')}">
+
+          <div class="form-group">
+            <label class="form-label" for="rest-name">식당 이름 <span class="req">*</span></label>
+            <input id="rest-name" name="name" type="text" class="form-input" placeholder="식당 이름만 입력해도 바로 저장돼요!" value="${escapeHtml(data.name || '')}" maxlength="100" required autofocus>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="rest-slot">식사 시간대</label>
+            <select id="rest-slot" name="slot" class="form-select">
+              ${MEAL_SLOTS.filter((s) => s.id !== 'all').map((s) => `
+                <option value="${s.id}" ${data.slot === s.id ? 'selected' : ''}>${escapeHtml(s.label)}</option>
+              `).join('')}
+            </select>
+          </div>
+
+          <div class="form-row-2">
+            <div class="form-group">
+              <label class="form-label" for="rest-menu">대표 메뉴 <span class="opt">선택</span></label>
+              <input id="rest-menu" name="menu" type="text" class="form-input" placeholder="예: 생선구이, 물회" value="${escapeHtml(data.menu || '')}" maxlength="150">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="rest-price">가격대 <span class="opt">선택</span></label>
+              <input id="rest-price" name="price" type="text" class="form-input" placeholder="예: 1인 2만원" value="${escapeHtml(data.price || '')}" maxlength="60">
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">특징 태그 <span class="opt">선택</span></label>
+            <div class="preset-row" style="margin-top:0;">
+              ${RESTAURANT_TAG_PRESETS.map((tag) => `
+                <button
+                  type="button"
+                  class="preset-chip ${selectedTags.has(tag) ? 'selected' : ''}"
+                  data-action="toggle-tag-chip"
+                  data-tag="${escapeHtml(tag)}"
+                >
+                  #${escapeHtml(tag)}
+                </button>
+              `).join('')}
+            </div>
+            <input type="text" name="extraTags" class="form-input" style="margin-top:8px;" placeholder="추가 태그 (쉼표로 구분, 선택)" value="${escapeHtml(extraTags.join(', '))}">
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="rest-map">지도 링크 <span class="opt">선택</span></label>
+            <input id="rest-map" name="mapUrl" type="url" class="form-input" placeholder="https://naver.me/... 또는 카카오맵 URL" value="${escapeHtml(data.mapUrl || '')}">
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="rest-memo">추천 이유 / 메모 <span class="opt">선택</span></label>
+            <textarea id="rest-memo" name="memo" class="form-textarea" placeholder="아이 메뉴, 웨이팅, 브레이크타임 등" maxlength="600">${escapeHtml(data.memo || '')}</textarea>
+          </div>
+
+          ${!isEdit ? `
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;font-weight:600;margin-bottom:8px;cursor:pointer;">
+              <input type="checkbox" name="autoVote" checked>
+              등록하면서 내 투표(👍)도 함께 추가하기
+            </label>
+          ` : `
+            <div class="meta-attr">💡 정보를 수정해도 가족들의 기존 투표 기록은 그대로 유지됩니다.</div>
+          `}
+
+          <div class="modal-footer">
+            ${isEdit ? `
+              <button type="button" class="btn btn-danger btn-sm" data-action="delete-restaurant" data-id="${escapeHtml(data.id)}">삭제</button>
+            ` : '<span></span>'}
+            <div class="modal-footer-right">
+              <button type="button" class="btn btn-secondary" data-action="close-modal">취소</button>
+              <button type="submit" class="btn btn-primary">저장</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+export function renderPromoteModal(rest) {
+  const slot = getSlotMeta(rest.slot);
+  const memoParts = [];
+  if (rest.menu) memoParts.push(`대표메뉴: ${rest.menu}`);
+  if (rest.price) memoParts.push(`가격대: ${rest.price}`);
+  if (rest.tags?.length) memoParts.push(`특징: ${rest.tags.join(', ')}`);
+  if (rest.memo) memoParts.push(rest.memo);
+  if (rest.votes?.length) memoParts.push(`투표 ${rest.votes.length}표 (${rest.votes.join(', ')})`);
+
+  return `
+    <div class="modal-backdrop" data-modal-backdrop="1">
+      <div class="modal-panel" role="dialog" aria-modal="true" aria-label="일정에 확정 반영">
+        <div class="modal-header">
+          <h2 class="modal-title">🗓️ 일정에 확정 반영</h2>
+          <button type="button" class="modal-close" data-action="close-modal" aria-label="닫기">✕</button>
+        </div>
+        <p class="setup-desc" style="margin-bottom:12px;">
+          <strong>${escapeHtml(rest.name)}</strong>을(를) 2박 3일 확정 일정으로 추가합니다.
+        </p>
+        <form data-form="confirm-promote">
+          <input type="hidden" name="restaurantId" value="${escapeHtml(rest.id)}">
+
+          <div class="form-row-2">
+            <div class="form-group">
+              <label class="form-label" for="prom-day">일차</label>
+              <select id="prom-day" name="day" class="form-select">
+                <option value="1" ${slot.day === 1 ? 'selected' : ''}>1일차</option>
+                <option value="2" ${slot.day === 2 ? 'selected' : ''}>2일차</option>
+                <option value="3" ${slot.day === 3 ? 'selected' : ''}>3일차</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="prom-time">시간</label>
+              <input id="prom-time" name="time" type="time" class="form-input" value="${escapeHtml(slot.time || '12:30')}" required>
+            </div>
+          </div>
+
+          <div class="preset-row" style="margin-top:-6px;margin-bottom:12px;">
+            ${TIME_PRESETS.map((t) => `
+              <button type="button" class="preset-chip" data-action="set-time-preset" data-target="prom-time" data-time="${t}">${t}</button>
+            `).join('')}
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="prom-title">일정 제목</label>
+            <input id="prom-title" name="title" type="text" class="form-input" value="${escapeHtml(`${slot.label} - ${rest.name}`)}" required>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="prom-memo">일정 메모</label>
+            <textarea id="prom-memo" name="memo" class="form-textarea">${escapeHtml(memoParts.join(' / '))}</textarea>
+          </div>
+
+          <div class="modal-footer">
+            <span></span>
+            <div class="modal-footer-right">
+              <button type="button" class="btn btn-secondary" data-action="close-modal">취소</button>
+              <button type="submit" class="btn btn-accent">확정 일정에 추가</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+export function renderChecklistEditModal(item) {
+  return `
+    <div class="modal-backdrop" data-modal-backdrop="1">
+      <div class="modal-panel" role="dialog" aria-modal="true" aria-label="메모 수정">
+        <div class="modal-header">
+          <h2 class="modal-title">📝 메모·체크리스트 수정</h2>
+          <button type="button" class="modal-close" data-action="close-modal" aria-label="닫기">✕</button>
+        </div>
+        <form data-form="save-checklist-edit">
+          <input type="hidden" name="id" value="${escapeHtml(item.id)}">
+          <input type="hidden" name="version" value="${escapeHtml(item.version || '')}">
+
+          <div class="form-group">
+            <label class="form-label" for="chk-cat">분류</label>
+            <select id="chk-cat" name="category" class="form-select">
+              ${CHECKLIST_CATEGORIES.filter((c) => c.id !== 'all').map((c) => `
+                <option value="${c.id}" ${item.category === c.id ? 'selected' : ''}>${c.icon} ${escapeHtml(c.label)}</option>
+              `).join('')}
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="chk-text">내용 <span class="req">*</span></label>
+            <textarea id="chk-text" name="text" class="form-textarea" required autofocus>${escapeHtml(item.text || '')}</textarea>
+          </div>
+
+          <div class="modal-footer">
+            <button type="button" class="btn btn-danger btn-sm" data-action="delete-checklist" data-id="${escapeHtml(item.id)}">삭제</button>
+            <div class="modal-footer-right">
+              <button type="button" class="btn btn-secondary" data-action="close-modal">취소</button>
+              <button type="submit" class="btn btn-primary">저장</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+export function renderMetaModal(meta) {
+  return `
+    <div class="modal-backdrop" data-modal-backdrop="1">
+      <div class="modal-panel" role="dialog" aria-modal="true" aria-label="여행 정보 수정">
+        <div class="modal-header">
+          <h2 class="modal-title">✏️ 여행 제목·날짜·공지 수정</h2>
+          <button type="button" class="modal-close" data-action="close-modal" aria-label="닫기">✕</button>
+        </div>
+        <form data-form="save-meta">
+          <div class="form-group">
+            <label class="form-label" for="meta-title">여행 제목 <span class="req">*</span></label>
+            <input id="meta-title" name="title" type="text" class="form-input" value="${escapeHtml(meta.title || '')}" maxlength="80" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="meta-date">출발 날짜 (1일차) <span class="opt">2일차·3일차 요일이 자동 계산됩니다</span></label>
+            <input id="meta-date" name="startDate" type="date" class="form-input" value="${escapeHtml(meta.startDate || '')}">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="meta-notice">상단 가족 공지 <span class="opt">선택</span></label>
+            <textarea id="meta-notice" name="notice" class="form-textarea" placeholder="예: 출발 전날까지 식당 투표 마감!" maxlength="500">${escapeHtml(meta.notice || '')}</textarea>
+          </div>
+          <div class="modal-footer">
+            <span></span>
+            <div class="modal-footer-right">
+              <button type="button" class="btn btn-secondary" data-action="close-modal">취소</button>
+              <button type="submit" class="btn btn-primary">저장</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+export function renderNicknameModal(currentName) {
+  return `
+    <div class="modal-backdrop" data-modal-backdrop="1">
+      <div class="modal-panel" role="dialog" aria-modal="true" aria-label="내 별명 설정">
+        <div class="modal-header">
+          <h2 class="modal-title">👤 내 이름 / 가족 별명</h2>
+          <button type="button" class="modal-close" data-action="close-modal" aria-label="닫기">✕</button>
+        </div>
+        <p class="setup-desc">투표와 수정 내역에 표시되는 이름이에요. 로그인 없이 언제든 바꿀 수 있어요.</p>
+        <div class="nickname-chips" style="margin-bottom:14px;">
+          ${QUICK_NICKNAMES.map((name) => `
+            <button type="button" class="chip-btn ${currentName === name ? 'active' : ''}" data-action="pick-nickname-modal" data-name="${escapeHtml(name)}">
+              ${escapeHtml(name)}
+            </button>
+          `).join('')}
+        </div>
+        <form data-form="save-nickname">
+          <div class="form-group">
+            <label class="form-label" for="nick-input">직접 입력</label>
+            <input id="nick-input" name="nickname" type="text" class="form-input" value="${escapeHtml(currentName)}" maxlength="24" placeholder="예: 우리집 아빠, 민수네 엄마" required>
+          </div>
+          <div class="modal-footer">
+            <span></span>
+            <div class="modal-footer-right">
+              <button type="button" class="btn btn-secondary" data-action="close-modal">취소</button>
+              <button type="submit" class="btn btn-primary">저장</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+export function renderConflictModal({ entity, latestItem, myDraft }) {
+  const editor = latestItem?.updatedBy || '다른 가족';
+  const latestLabel = entity === 'schedule'
+    ? `[${latestItem.day}일차 ${latestItem.time}] ${latestItem.title} ${latestItem.memo ? `(${latestItem.memo})` : ''}`
+    : entity === 'restaurant'
+      ? `${latestItem.name} ${latestItem.menu ? `- ${latestItem.menu}` : ''} ${latestItem.memo ? `(${latestItem.memo})` : ''}`
+      : `${latestItem.text}`;
+
+  const draftLabel = entity === 'schedule'
+    ? `[${myDraft.day}일차 ${myDraft.time}] ${myDraft.title} ${myDraft.memo ? `(${myDraft.memo})` : ''}`
+    : entity === 'restaurant'
+      ? `${myDraft.name} ${myDraft.menu ? `- ${myDraft.menu}` : ''} ${myDraft.memo ? `(${myDraft.memo})` : ''}`
+      : `${myDraft.text}`;
+
+  return `
+    <div class="modal-backdrop" data-modal-backdrop="1">
+      <div class="modal-panel" role="dialog" aria-modal="true" aria-label="동시 수정 충돌 알림">
+        <div class="modal-header">
+          <h2 class="modal-title">⚡ 다른 가족(${escapeHtml(editor)}님)이 방금 수정했어요</h2>
+          <button type="button" class="modal-close" data-action="close-modal" aria-label="닫기">✕</button>
+        </div>
+        <p class="setup-desc">같은 항목을 동시에 편집해서 덮어쓰기를 방지했어요. 어떤 내용으로 반영할까요?</p>
+
+        <div class="conflict-diff">
+          <strong>📌 시트의 최신 내용 (${escapeHtml(editor)}님 저장):</strong>
+          <div>${escapeHtml(latestLabel)}</div>
+        </div>
+        <div class="conflict-diff">
+          <strong>✏️ 내가 입력한 내용:</strong>
+          <div>${escapeHtml(draftLabel)}</div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-action="conflict-use-latest">
+            최신 내용 보기
+          </button>
+          <button type="button" class="btn btn-primary" data-action="conflict-force-save">
+            내 내용으로 덮어쓰기
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderPinPromptModal(errorMessage) {
+  return `
+    <div class="modal-backdrop">
+      <div class="modal-panel" role="dialog" aria-modal="true" aria-label="가족 비밀번호 입력">
+        <div class="modal-header">
+          <h2 class="modal-title">🔒 가족 비밀번호(PIN) 입력</h2>
+        </div>
+        <p class="setup-desc">이 여행 플래너는 가족 PIN으로 보호되어 있어요. PIN을 한 번만 입력하면 이 기기에 기억됩니다.</p>
+        ${errorMessage ? `<div class="highlight-box" style="background:#FEE2E2;border-color:#FCA5A5;color:#991B1B;">${escapeHtml(errorMessage)}</div>` : ''}
+        <form data-form="submit-pin">
+          <div class="form-group">
+            <label class="form-label" for="pin-prompt-input">비밀번호 (PIN)</label>
+            <input id="pin-prompt-input" name="pin" type="password" class="form-input" placeholder="가족에게 받은 PIN 입력" required autofocus>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="disconnect-sheet">체험 모드로 돌아가기</button>
+            <button type="submit" class="btn btn-primary">입장하기</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}

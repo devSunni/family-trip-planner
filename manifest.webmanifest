@@ -1,0 +1,19 @@
+{
+  "name": "우리 가족 2박 3일 여행 플래너",
+  "short_name": "가족여행 플래너",
+  "description": "4명이 동시에 실시간으로 함께 짜는 2박 3일 가족 여행 일정·식당 투표·체크리스트 플래너",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#FAF8F5",
+  "theme_color": "#E05A47",
+  "lang": "ko",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

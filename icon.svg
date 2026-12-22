@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E86A50"/>
+      <stop offset="100%" stop-color="#D44D3E"/>
+    </linearGradient>
+    <linearGradient id="pin" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFDF9"/>
+      <stop offset="100%" stop-color="#FFEFE7"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="388" cy="124" r="56" fill="#FFD166" opacity="0.9"/>
+  <path d="M256 96c-75.1 0-136 60.9-136 136 0 96.4 114.6 175.8 128.4 185.1a13.6 13.6 0 0 0 15.2 0C277.4 407.8 392 328.4 392 232c0-75.1-60.9-136-136-136z" fill="url(#pin)"/>
+  <rect x="190" y="176" width="132" height="106" rx="18" fill="#2A8C82"/>
+  <rect x="190" y="176" width="132" height="32" rx="12" fill="#1F6F67"/>
+  <rect x="218" y="162" width="16" height="28" rx="8" fill="#FFFDF9"/>
+  <rect x="278" y="162" width="16" height="28" rx="8" fill="#FFFDF9"/>
+  <circle cx="224" cy="232" r="9" fill="#FFFDF9"/>
+  <circle cx="256" cy="232" r="9" fill="#FFD166"/>
+  <circle cx="288" cy="232" r="9" fill="#FFFDF9"/>
+  <circle cx="224" cy="260" r="9" fill="#FFFDF9"/>
+  <circle cx="256" cy="260" r="9" fill="#FFFDF9"/>
+  <circle cx="288" cy="260" r="9" fill="#E86A50"/>
+</svg>
