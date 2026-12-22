@@ -28,7 +28,20 @@ import {
 } from '../src/constants.js';
 import { AppsScriptClient } from '../src/api.js';
 import { TripStore } from '../src/store.js';
-import { renderApp, renderPlacesResults, renderRestaurantModal } from '../src/ui.js';
+import { renderApp, renderPlacesResults, renderPlacesMapShell, renderRestaurantModal } from '../src/ui.js';
+import {
+  BUNDLED_PLACE_COORDS,
+  GEOCODE_CACHE_KEY,
+  extractNaverPlaceId,
+  normalizePlaceName,
+  lookupBundledCoords,
+  extractAddressFromMemo,
+  buildGeocodeQueries,
+  geocodePlace,
+  resolvePlaceCoordsSync,
+  buildDayRoutePolylines
+} from '../src/map-coords.js';
+import { renderMapPreviewCard } from '../src/map.js';
 
 test('가족 공유 링크: 기본 시트는 짧은 주소 반환, 커스텀 시트는 #api=... 인코딩(PIN 미포함)', () => {
   const customApiUrl = 'https://script.google.com/macros/s/AKfycbx12345/exec';
@@ -353,8 +366,9 @@ test('UI 라벨 일관성 및 Smart Paste 모달 마크업 검증: 장소 용어
 
   const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.ok(!indexHtml.includes('식당 투표'), 'index.html에 "식당 투표" 문구가 없어야 함');
-  assert.match(indexHtml, /styles\.css\?v=8/);
-  assert.match(indexHtml, /src\/main\.js\?v=8/);
+  assert.match(indexHtml, /styles\.css\?v=9/);
+  assert.match(indexHtml, /src\/main\.js\?v=9/);
+  assert.match(indexHtml, /leaflet@1\.9\.4|leaflet\/1\.9\.4/);
   assert.match(indexHtml, /theme-color" content="#F2F2F7"/);
 
   const codeGs = readFileSync(new URL('../apps-script/Code.gs', import.meta.url), 'utf8');
@@ -555,6 +569,170 @@ test('장소 검색창 한글 IME 보호: silent setUI로 전체 리렌더 없�
   assert.match(filteredAll, /불국사/);
   assert.match(filteredAll, /교동집밥/);
   assert.match(filteredAll, /경주 십원빵/);
+
+  store.stopPolling();
+});
+
+test('지도 번들 좌표 조회(src/map-coords.js): 경주 21곳 전부 Naver Place sid 및 정규화 이름 매칭', () => {
+  assert.equal(BUNDLED_PLACE_COORDS.length, 21, '경주 번들 좌표는 정확히 21곳이어야 함');
+
+  for (const entry of BUNDLED_PLACE_COORDS) {
+    // 1) Naver Place sid로 조회
+    const bySid = lookupBundledCoords({
+      name: '임시 이름',
+      mapUrl: `https://map.naver.com/p/entry/place/${entry.sid}`
+    });
+    assert.ok(bySid, `sid ${entry.sid}(${entry.name}) 매칭 실패`);
+    assert.equal(bySid.lat, entry.lat);
+    assert.equal(bySid.lng, entry.lng);
+    assert.equal(bySid.source, 'bundled');
+
+    // 2) 앞뒤 공백·다중 공백이 섞인 장소명으로 조회
+    const messyName = `  ${entry.name.replace(/ /g, '   ')}  `;
+    const byName = lookupBundledCoords({ name: messyName, mapUrl: '' });
+    assert.ok(byName, `정규화 이름 '${messyName}' 매칭 실패`);
+    assert.equal(byName.lat, entry.lat);
+    assert.equal(byName.lng, entry.lng);
+  }
+
+  assert.equal(extractNaverPlaceId('https://map.naver.com/p/entry/place/1388331037?c=15'), '1388331037');
+  assert.equal(extractNaverPlaceId('https://naver.me/abc'), '');
+  assert.equal(normalizePlaceName('  동궁과   월지 '), '동궁과 월지');
+  assert.equal(lookupBundledCoords({ name: '보문뜰', mapUrl: '' }), null);
+});
+
+test('신규 장소 주소 추출 및 단계적 지오코딩 쿼리 생성: 보문뜰("주소: 경북 경주시 경감로 142-3") 검증', () => {
+  const bomuntteul = {
+    name: '보문뜰',
+    memo: '주차 편함\n주소: 경북 경주시 경감로 142-3 · 예약 추천'
+  };
+
+  assert.equal(extractAddressFromMemo(bomuntteul.memo), '경북 경주시 경감로 142-3');
+  assert.equal(extractAddressFromMemo('주소: 경북 경주시 사정동 175-2 (황남동)'), '경북 경주시 사정동 175-2');
+  assert.equal(extractAddressFromMemo('경북 경주시 포석로 1044 1층'), '경북 경주시 포석로 1044');
+
+  const queries = buildGeocodeQueries(bomuntteul).map((q) => q.query);
+  assert.equal(queries[0], '경북 경주시 경감로 142-3');
+  assert.ok(queries.includes('경상북도 경주시 경감로 142-3'), '도 약어 확장 쿼리가 포함되어야 함');
+  assert.ok(queries.includes('경북 경주시 경감로 142'), '건물 부번 제거 쿼리가 포함되어야 함');
+  assert.ok(queries.includes('경주시 경감로'), '도로명 단위 폴백 쿼리가 포함되어야 함');
+  assert.ok(queries.includes('보문뜰 경주'), '장소명 + 지역 힌트 폴백 쿼리가 포함되어야 함');
+
+  // 행정동 폴백 approx 플래그 검증
+  const dongQueries = buildGeocodeQueries({
+    name: '황남 주차장',
+    memo: '주소: 경북 경주시 사정동 175-2'
+  });
+  const dongFallback = dongQueries.find((q) => q.query === '경주시 사정동');
+  assert.ok(dongFallback, '행정동 단위 폴백 쿼리가 생성되어야 함');
+  assert.equal(dongFallback.approx, true);
+});
+
+test('지오코딩 캐시(ftp_geocode_cache_v1) 히트/미스 및 Nominatim 단계적 폴백(fetch mock)', async () => {
+  const mem = new Map();
+  const mockStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k)
+  };
+
+  const fetchedQueries = [];
+  const mockFetch = async (url) => {
+    const q = new URL(url).searchParams.get('q');
+    fetchedQueries.push(q);
+    // 첫 쿼리('경북 경주시 경감로 142-3')는 미스, 두 번째('경상북도 경주시 경감로 142-3')에서 성공 시뮬레이션
+    if (q === '경상북도 경주시 경감로 142-3') {
+      return {
+        ok: true,
+        json: async () => [{ lat: '35.8151594', lon: '129.3560130' }]
+      };
+    }
+    return { ok: true, json: async () => [] };
+  };
+
+  const place = { id: 'p_bomun', name: '보문뜰', memo: '주소: 경북 경주시 경감로 142-3' };
+
+  // 1) 캐시 미스 -> Nominatim 폴백 성공 -> localStorage 저장
+  assert.equal(resolvePlaceCoordsSync(place, { storage: mockStorage }), null);
+  const res1 = await geocodePlace(place, { fetchImpl: mockFetch, storage: mockStorage, delayMs: 0 });
+  assert.ok(res1);
+  assert.equal(res1.source, 'nominatim');
+  assert.equal(res1.lat, 35.8151594);
+  assert.equal(res1.lng, 129.3560130);
+  assert.equal(res1.approx, false);
+  assert.equal(fetchedQueries.length, 2);
+  assert.ok(mockStorage.getItem(GEOCODE_CACHE_KEY), '지오코딩 결과가 캐시에 저장되어야 함');
+
+  // 2) 두 번째 호출은 네트워크 없이 0ms 캐시 히트
+  const syncHit = resolvePlaceCoordsSync(place, { storage: mockStorage });
+  assert.ok(syncHit);
+  assert.equal(syncHit.source, 'cache');
+  assert.equal(syncHit.lat, 35.8151594);
+
+  const res2 = await geocodePlace(place, {
+    fetchImpl: async () => { throw new Error('캐시 히트 시 fetch를 호출하면 안 됨'); },
+    storage: mockStorage,
+    delayMs: 0
+  });
+  assert.equal(res2.source, 'cache');
+  assert.equal(res2.lat, 35.8151594);
+});
+
+test('일차별 동선 폴리라인 시간순 정렬 및 지도 탭 UI 마크업(목록|지도 세그먼트 + 프리뷰 카드)', () => {
+  const schedule = [
+    { id: 's2', day: 1, time: '18:00', title: '동궁과 월지 야경', place: '동궁과 월지', mapUrl: '' },
+    { id: 's1', day: 1, time: '12:00', title: '황리단길 점심', place: '교동집밥 경주황리단길본점', mapUrl: '' },
+    { id: 's3', day: 1, time: '15:00', title: '첨성대 산책', place: '첨성대', mapUrl: '' },
+    { id: 's4', day: 2, time: '10:00', title: '불국사 관람', place: '불국사', mapUrl: '' },
+    { id: 's5', day: 2, time: '14:30', title: '체크인', place: '소노캄 경주', mapUrl: '' }
+  ];
+
+  const routes = buildDayRoutePolylines(schedule, []);
+  assert.equal(routes.length, 3);
+
+  // 1일차: 12:00 -> 15:00 -> 18:00 시간순 정렬 확인
+  assert.deepEqual(routes[0].stops.map((s) => s.place), [
+    '교동집밥 경주황리단길본점',
+    '첨성대',
+    '동궁과 월지'
+  ]);
+  assert.equal(routes[0].latLngs.length, 3);
+  assert.equal(routes[0].color, '#007AFF');
+
+  // 2일차: 불국사 -> 소노캄 경주
+  assert.deepEqual(routes[1].stops.map((s) => s.place), ['불국사', '소노캄 경주']);
+  assert.equal(routes[1].color, '#34C759');
+  assert.equal(routes[2].stops.length, 0);
+
+  // 장소 탭 세그먼트 컨트롤 & 지도 셸 & 프리뷰 카드 마크업 확인
+  const store = new TripStore({ defaultApiUrl: '' });
+  store.state.data.restaurants = [
+    { id: 'r1', slot: 'place_tour', name: '불국사', menu: '유네스코 유산', memo: '주소: 경북 경주시 불국로 385', mapUrl: 'https://map.naver.com/p/entry/place/11663971', votes: ['아빠'] }
+  ];
+  store.setUI({ activeTab: 'restaurants', placeViewMode: 'map' });
+
+  const appHtml = renderApp(store.state);
+  assert.match(appHtml, /📋 목록/);
+  assert.match(appHtml, /🗺️ 지도/);
+  assert.match(appHtml, /id="places-map-canvas"/);
+  assert.match(appHtml, /전체 맞춤/);
+  assert.match(appHtml, /동선 보기/);
+
+  const mapShellHtml = renderPlacesMapShell(store.state);
+  assert.match(mapShellHtml, /data-map-count-pill="1"/);
+
+  const previewHtml = renderMapPreviewCard(
+    { ...store.state.data.restaurants[0], _scheduledDays: [2] },
+    { lat: 35.7903819, lng: 129.3318695, approx: false },
+    '아빠'
+  );
+  assert.match(previewHtml, /불국사/);
+  assert.match(previewHtml, /2일차 반영됨/);
+  assert.match(previewHtml, /일정에 반영/);
+  assert.match(previewHtml, /네이버지도/);
+  assert.match(previewHtml, /카카오맵/);
+  assert.match(previewHtml, /투표됨 \(1\)/);
+  assert.match(previewHtml, /편집/);
 
   store.stopPolling();
 });

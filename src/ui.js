@@ -26,8 +26,8 @@ import {
   isDirectKakaoUrl,
   buildNaverMapUrl,
   buildKakaoMapUrl
-} from './constants.js?v=8';
-import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=8';
+} from './constants.js?v=9';
+import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=9';
 
 /**
  * Apple SF Symbols 스타일 미니멀 인라인 SVG 아이콘
@@ -383,10 +383,10 @@ function renderScheduleCard(item) {
  * =========================== */
 
 /**
- * 장소 검색/필터 결과 영역만 독립 렌더링 (검색 <input> DOM 유지 -> 한글 IME 조합 보호)
+ * 현재 장소 탭 필터(분류·미반영만·검색어·정렬)가 반영된 장소 목록 계산 (목록·지도 공통 사용)
  */
-export function renderPlacesResults(state) {
-  const { data, ui, userName } = state;
+export function getFilteredPlaces(state) {
+  const { data, ui } = state;
   const allPlaces = data.restaurants || [];
   const scheduleList = data.schedule || [];
 
@@ -429,6 +429,66 @@ export function renderPlacesResults(state) {
     list.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   }
 
+  return list;
+}
+
+/**
+ * Apple Maps 스타일 지도 컨테이너 셸 렌더링 (지도 인스턴스는 PlacesMapController가 마운트/보존)
+ */
+export function renderPlacesMapShell(state) {
+  const filtered = getFilteredPlaces(state);
+  const q = String(state.ui.placeSearch || '').trim();
+  const countBanner = q
+    ? `<div class="places-search-meta" data-testid="places-search-count">검색 결과 <strong>${filtered.length}곳</strong></div>`
+    : '';
+
+  return `
+    ${countBanner}
+    <section class="places-map-section" data-testid="places-map-section" aria-label="장소 지도 보기">
+      <div class="places-map-frame">
+        <div id="places-map-canvas" class="places-map-canvas" role="application" aria-label="장소 인터랙티브 지도"></div>
+
+        <div class="map-overlay-top">
+          <div class="map-glass-pill map-count-pill" data-map-count-pill="1">
+            지도에 <strong>${filtered.length}곳</strong> 표시
+          </div>
+          <div class="map-overlay-actions">
+            <button type="button" class="map-glass-btn" data-action="map-fit-bounds" title="모든 핀이 보이도록 맞춤">
+              전체 맞춤
+            </button>
+            <button type="button" class="map-glass-btn" data-action="map-toggle-route" aria-pressed="false" title="일차별 확정 동선 보기">
+              동선 보기
+            </button>
+          </div>
+        </div>
+
+        <div class="map-overlay-bottom-left">
+          <div class="map-route-legend" data-map-route-legend="1" hidden></div>
+          <button
+            type="button"
+            class="map-glass-btn map-unlocated-pill"
+            data-action="map-toggle-unlocated"
+            data-map-unlocated-btn="1"
+            hidden
+          ></button>
+        </div>
+      </div>
+
+      <div id="places-map-unlocated-slot"></div>
+      <div id="places-map-preview-slot"></div>
+    </section>
+  `;
+}
+
+/**
+ * 장소 검색/필터 결과 영역만 독립 렌더링 (검색 <input> DOM 유지 -> 한글 IME 조합 보호)
+ */
+export function renderPlacesResults(state) {
+  const { data, ui, userName } = state;
+  const allPlaces = data.restaurants || [];
+  const list = getFilteredPlaces(state);
+  const q = String(ui.placeSearch || '').trim();
+
   const countBanner = q
     ? `<div class="places-search-meta" data-testid="places-search-count">검색 결과 <strong>${list.length}곳</strong></div>`
     : '';
@@ -462,6 +522,7 @@ function renderRestaurantsTab(state) {
   const { data, ui } = state;
   const allPlaces = data.restaurants || [];
   const scheduleList = data.schedule || [];
+  const viewMode = ui.placeViewMode === 'map' ? 'map' : 'list';
 
   // 분류별 개수 집계
   const catCounts = { all: allPlaces.length };
@@ -474,7 +535,35 @@ function renderRestaurantsTab(state) {
   const hasSearch = Boolean(String(ui.placeSearch || '').trim());
 
   return `
-    <div class="section-toolbar">
+    <div class="places-view-bar">
+      <div class="segmented-control places-view-segmented" role="tablist" aria-label="장소 보기 전환">
+        <button
+          type="button"
+          class="segment-btn ${viewMode === 'list' ? 'active' : ''}"
+          data-action="switch-place-view"
+          data-view="list"
+          role="tab"
+          aria-selected="${viewMode === 'list' ? 'true' : 'false'}"
+        >
+          📋 목록
+        </button>
+        <button
+          type="button"
+          class="segment-btn ${viewMode === 'map' ? 'active' : ''}"
+          data-action="switch-place-view"
+          data-view="map"
+          role="tab"
+          aria-selected="${viewMode === 'map' ? 'true' : 'false'}"
+        >
+          🗺️ 지도
+        </button>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm desktop-only-btn" data-action="open-restaurant-modal">
+        ${sfIcon('plus', 15)} 장소 추가
+      </button>
+    </div>
+
+    <div class="section-toolbar places-cat-toolbar">
       <div class="filter-pills" role="tablist" aria-label="장소 분류 필터">
         ${PLACE_CATEGORIES.map((cat) => {
           const cnt = catCounts[cat.id] || 0;
@@ -485,9 +574,6 @@ function renderRestaurantsTab(state) {
           `;
         }).join('')}
       </div>
-      <button type="button" class="btn btn-primary btn-sm desktop-only-btn" data-action="open-restaurant-modal">
-        ${sfIcon('plus', 15)} 장소 추가
-      </button>
     </div>
 
     <div class="places-controls-row">
@@ -519,7 +605,7 @@ function renderRestaurantsTab(state) {
         >
           ${ui.onlyUnscheduled ? '✓ 미반영만' : '미반영만'}
         </button>
-        <div class="segmented-control segmented-compact" role="tablist" aria-label="장소 정렬">
+        <div class="segmented-control segmented-compact places-sort-segmented" role="tablist" aria-label="장소 정렬" ${viewMode === 'map' ? 'hidden' : ''}>
           <button type="button" class="segment-btn ${ui.restaurantSort === 'votes' ? 'active' : ''}" data-action="sort-restaurants" data-sort="votes">
             인기순
           </button>
@@ -534,7 +620,7 @@ function renderRestaurantsTab(state) {
     </div>
 
     <div id="places-results-region">
-      ${renderPlacesResults(state)}
+      ${viewMode === 'map' ? renderPlacesMapShell(state) : renderPlacesResults(state)}
     </div>
   `;
 }

@@ -2,9 +2,9 @@
  * 중앙 상태 스토어 + 5초 실시간 폴링 + 0ms 낙관적 UI(Optimistic Updates) + Stale Poll 역전 차단 + 충돌 처리
  */
 
-import { AppsScriptClient, LocalDemoClient } from './api.js?v=8';
-import { DEFAULT_USER_NAME, DEFAULT_API_URL, normalizeTime, normalizeDate } from './constants.js?v=8';
-import { STORAGE_KEYS, parseShareHash, isValidAppsScriptUrl, extractFirstUrl } from './share.js?v=8';
+import { AppsScriptClient, LocalDemoClient } from './api.js?v=9';
+import { DEFAULT_USER_NAME, DEFAULT_API_URL, normalizeTime, normalizeDate } from './constants.js?v=9';
+import { STORAGE_KEYS, parseShareHash, isValidAppsScriptUrl, extractFirstUrl } from './share.js?v=9';
 
 export const POLL_INTERVAL_MS = 5000;
 
@@ -70,6 +70,7 @@ export class TripStore {
         activeTab: 'schedule', // 'schedule' | 'restaurants' | 'checklist' | 'setup'
         dayFilter: 'all', // 'all' | 1 | 2 | 3
         slotFilter: 'all', // 'all' | 'place_food' | 'place_cafe' | 'place_tour' | 'place_stay' | 'place_etc'
+        placeViewMode: 'list', // 'list' | 'map'
         restaurantSort: 'votes', // 'votes' | 'category' | 'latest'
         placeSearch: '',
         onlyUnscheduled: false,

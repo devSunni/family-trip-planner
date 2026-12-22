@@ -1192,8 +1192,37 @@ button:active,
 }
 
 /* ==========================================================================
-   Places Tab (Search, Controls, Place Cards)
+   Places Tab (View Switcher, Search, Controls, Place Cards, Apple Maps UI)
    ========================================================================== */
+.places-view-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.places-view-segmented {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  border-radius: 12px;
+}
+
+.places-view-segmented .segment-btn {
+  width: 100%;
+  min-height: 36px;
+  font-size: 0.88rem;
+  font-weight: 700;
+  text-align: center;
+  justify-content: center;
+}
+
+.places-cat-toolbar {
+  margin-bottom: 10px;
+}
+
 .places-controls-row {
   display: flex;
   flex-wrap: wrap;
@@ -2002,6 +2031,511 @@ button:active,
 }
 
 /* ==========================================================================
+   Apple Maps Style Interactive Map View (Places Tab)
+   ========================================================================== */
+.places-map-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  margin-bottom: 20px;
+}
+
+.places-map-frame {
+  position: relative;
+  isolation: isolate;
+  z-index: 1;
+  width: 100%;
+  border-radius: 16px;
+  border: 1px solid rgba(60, 60, 67, 0.12);
+  background: #E8EEF5;
+  overflow: hidden;
+  box-shadow: var(--shadow-md);
+}
+
+.places-map-canvas {
+  width: 100%;
+  height: clamp(360px, 56dvh, 520px);
+  z-index: 1;
+  font-family: var(--font);
+}
+
+.map-fallback-notice {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 24px;
+  font-size: 0.9rem;
+  color: var(--text-muted);
+}
+
+/* Floating Frosted-Glass Apple Maps Overlay Controls */
+.map-overlay-top {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  z-index: 500;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.map-overlay-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+
+.map-glass-pill,
+.map-glass-btn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: saturate(180%) blur(16px);
+  -webkit-backdrop-filter: saturate(180%) blur(16px);
+  border: 1px solid rgba(60, 60, 67, 0.14);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.10);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.map-count-pill strong {
+  color: var(--primary);
+  font-weight: 700;
+}
+
+.map-geo-spinner {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.map-glass-btn {
+  cursor: pointer;
+  transition: transform 0.14s var(--ease-spring), background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.map-glass-btn:hover {
+  background: rgba(255, 255, 255, 0.96);
+}
+
+.map-glass-btn.is-active {
+  background: var(--primary);
+  color: #FFFFFF;
+  border-color: var(--primary);
+  box-shadow: 0 4px 14px rgba(0, 122, 255, 0.30);
+}
+
+.map-overlay-bottom-left {
+  position: absolute;
+  left: 10px;
+  bottom: 24px;
+  z-index: 500;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: calc(100% - 64px);
+  pointer-events: none;
+}
+
+.map-route-legend {
+  pointer-events: auto;
+  padding: 6px 11px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.90);
+  backdrop-filter: saturate(180%) blur(16px);
+  -webkit-backdrop-filter: saturate(180%) blur(16px);
+  border: 1px solid rgba(60, 60, 67, 0.14);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.10);
+  font-size: 0.74rem;
+  color: var(--text);
+}
+
+.map-route-legend[hidden] {
+  display: none;
+}
+
+.map-route-legend-items {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.map-route-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.map-route-legend-item.is-empty {
+  opacity: 0.55;
+}
+
+.map-route-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.map-route-count {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.map-route-hint {
+  margin-top: 4px;
+  font-size: 0.71rem;
+  color: var(--text-muted);
+}
+
+.map-unlocated-pill {
+  background: rgba(255, 255, 255, 0.90);
+  color: var(--amber-text);
+  border-color: rgba(255, 149, 0, 0.30);
+}
+
+.map-unlocated-pill[hidden] {
+  display: none;
+}
+
+/* Custom Apple Maps Category Pins */
+.apple-map-pin-wrapper {
+  background: transparent !important;
+  border: none !important;
+}
+
+.apple-map-pin {
+  position: relative;
+  width: 36px;
+  height: 42px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  transition: transform 0.2s var(--ease-spring);
+  transform-origin: center bottom;
+}
+
+.apple-map-pin-circle {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--pin-bg, #007AFF);
+  border: 2.5px solid #FFFFFF;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.24);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  line-height: 1;
+  position: relative;
+  z-index: 2;
+}
+
+.apple-map-pin-tail {
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%) rotate(45deg);
+  width: 10px;
+  height: 10px;
+  background: var(--pin-bg, #007AFF);
+  border-right: 2px solid #FFFFFF;
+  border-bottom: 2px solid #FFFFFF;
+  border-radius: 0 0 2px 0;
+  z-index: 1;
+}
+
+.apple-map-pin-day {
+  position: absolute;
+  top: -6px;
+  right: -8px;
+  z-index: 3;
+  min-width: 22px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: #34C759;
+  color: #FFFFFF;
+  border: 1.5px solid #FFFFFF;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 14px;
+  text-align: center;
+  letter-spacing: -0.02em;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  white-space: nowrap;
+}
+
+.apple-map-pin.is-selected {
+  transform: scale(1.22);
+}
+
+.apple-map-pin.is-selected .apple-map-pin-circle {
+  box-shadow: 0 0 0 4px rgba(0, 122, 255, 0.34), 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+
+/* Route order dot */
+.route-stop-badge-wrapper {
+  background: transparent !important;
+  border: none !important;
+}
+
+.route-stop-badge {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid #FFFFFF;
+  color: #FFFFFF;
+  font-size: 10px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.26);
+}
+
+/* Apple-styled Leaflet Zoom Control */
+.places-map-frame .leaflet-control-zoom {
+  border: 1px solid rgba(60, 60, 67, 0.14) !important;
+  border-radius: 12px !important;
+  overflow: hidden;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.10) !important;
+  margin: 0 10px 24px 0 !important;
+}
+
+.places-map-frame .leaflet-control-zoom a {
+  width: 32px !important;
+  height: 32px !important;
+  line-height: 32px !important;
+  background: rgba(255, 255, 255, 0.90) !important;
+  color: var(--text) !important;
+  font-weight: 600 !important;
+  border-bottom-color: rgba(60, 60, 67, 0.12) !important;
+}
+
+.places-map-frame .leaflet-control-attribution {
+  background: rgba(255, 255, 255, 0.72) !important;
+  font-size: 10px !important;
+  padding: 1px 6px !important;
+  color: var(--text-muted) !important;
+}
+
+/* Apple Maps Bottom Preview Card */
+.map-preview-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 14px 16px;
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  animation: mapPreviewSlideUp 0.22s var(--ease-spring);
+}
+
+@keyframes mapPreviewSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.map-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.map-preview-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.map-approx-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--amber-soft);
+  color: var(--amber-text);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.map-preview-head-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.map-preview-vote-pill {
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 0.77rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.map-preview-close {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--surface-fill);
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.map-preview-close:hover {
+  background: var(--surface-fill-strong);
+  color: var(--text);
+}
+
+.map-preview-title {
+  margin: 0;
+  font-size: 1.06rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  word-break: keep-all;
+}
+
+.map-preview-sub {
+  font-size: 0.83rem;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.map-preview-memo {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  white-space: pre-line;
+  word-break: break-word;
+}
+
+.map-preview-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: var(--hairline) solid var(--separator);
+}
+
+.map-preview-link {
+  min-height: 34px;
+  padding: 5px 11px;
+  font-size: 0.8rem;
+}
+
+/* Unlocated Places Panel */
+.map-unlocated-panel {
+  background: var(--surface);
+  border: 1px solid rgba(255, 149, 0, 0.28);
+  border-radius: 14px;
+  padding: 12px 14px;
+  box-shadow: var(--shadow-sm);
+}
+
+.map-unlocated-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 0.86rem;
+  color: var(--amber-text);
+}
+
+.map-unlocated-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.map-unlocated-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: var(--hairline) solid var(--separator);
+}
+
+.map-unlocated-item:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.map-unlocated-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.map-unlocated-name {
+  font-size: 0.87rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.map-unlocated-memo {
+  font-size: 0.77rem;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-unlocated-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
    Responsive Desktop (macOS) Breakpoints
    ========================================================================== */
 @media (min-width: 768px) {
@@ -2092,6 +2626,15 @@ button:active,
 
   .restaurant-grid {
     grid-template-columns: repeat(2, 1fr);
+  }
+
+  .places-view-segmented {
+    width: auto;
+    min-width: 240px;
+  }
+
+  .places-map-canvas {
+    height: 560px;
   }
 
   .setup-grid {

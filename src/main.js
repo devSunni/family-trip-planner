@@ -2,12 +2,14 @@
  * 앱 진입점 (부트스트랩, 이벤트 위임, 가시성 기반 실시간 동기화, Code.gs 로드 & 복사)
  */
 
-import { TripStore } from './store.js?v=8';
-import { DEFAULT_API_URL, normalizeTime, normalizeDate, buildScheduleDraftFromPlace, getPlaceCategoryMeta } from './constants.js?v=8';
-import { STORAGE_KEYS, buildShareLink, isValidAppsScriptUrl, parseMapShareText, inferPlaceCategory, extractFirstUrl, mergeAddressIntoMemo } from './share.js?v=8';
+import { TripStore } from './store.js?v=9';
+import { DEFAULT_API_URL, normalizeTime, normalizeDate, buildScheduleDraftFromPlace, getPlaceCategoryMeta } from './constants.js?v=9';
+import { STORAGE_KEYS, buildShareLink, isValidAppsScriptUrl, parseMapShareText, inferPlaceCategory, extractFirstUrl, mergeAddressIntoMemo } from './share.js?v=9';
 import {
   renderApp,
   renderPlacesResults,
+  renderPlacesMapShell,
+  getFilteredPlaces,
   renderScheduleModal,
   renderRestaurantModal,
   renderPromoteModal,
@@ -17,9 +19,11 @@ import {
   renderConflictModal,
   renderPinPromptModal,
   showToast
-} from './ui.js?v=8';
+} from './ui.js?v=9';
+import { PlacesMapController } from './map.js?v=9';
 
 const store = new TripStore();
+const placesMap = new PlacesMapController();
 const appRoot = document.getElementById('app');
 const modalRoot = document.getElementById('modal-root');
 
@@ -51,18 +55,134 @@ async function loadCodeGsSource() {
 }
 
 /**
+ * 지도 모드에서 검색 결과 카운트 배너만 안전하게 갱신 (지도 캔버스 DOM 보존)
+ */
+function syncMapSearchCountBanner(filteredCount) {
+  const region = document.getElementById('places-results-region');
+  if (!region) return;
+  const q = String(store.state.ui.placeSearch || '').trim();
+  const existing = region.querySelector('[data-testid="places-search-count"]');
+  if (q) {
+    const html = `검색 결과 <strong>${filteredCount}곳</strong>`;
+    if (existing) {
+      existing.innerHTML = html;
+    } else {
+      const div = document.createElement('div');
+      div.className = 'places-search-meta';
+      div.setAttribute('data-testid', 'places-search-count');
+      div.innerHTML = html;
+      region.prepend(div);
+    }
+  } else if (existing) {
+    existing.remove();
+  }
+}
+
+/**
  * 검색 <input> DOM을 절대 교체하지 않고 결과 리스트(#places-results-region)와 지우기 버튼만 부분 업데이트
  */
 function updatePlacesResultsOnly() {
   const region = document.getElementById('places-results-region');
-  if (region) {
-    region.innerHTML = renderPlacesResults(store.state);
-  }
   const clearBtn = appRoot.querySelector('[data-action="clear-place-search"]');
   if (clearBtn) {
     const hasText = Boolean(String(store.state.ui.placeSearch || '').trim());
     clearBtn.hidden = !hasText;
     clearBtn.classList.toggle('is-visible', hasText);
+  }
+
+  if (store.state.ui.placeViewMode === 'map' && placesMap.isMountedIn(appRoot)) {
+    const filtered = getFilteredPlaces(store.state);
+    syncMapSearchCountBanner(filtered.length);
+    placesMap.sync(store.state, filtered);
+    return;
+  }
+
+  if (region) {
+    region.innerHTML = renderPlacesResults(store.state);
+  }
+}
+
+/**
+ * 지도 모드가 이미 마운트된 상태에서 백그라운드 폴링·필터·투표 변경 시
+ * 지도 캔버스와 검색 <input> DOM을 파괴하지 않고 주변 크롬과 핀만 외과적으로 동기화
+ */
+function patchMountedPlacesMapChrome(nextHtml) {
+  const temp = document.createElement('div');
+  temp.innerHTML = nextHtml;
+
+  // 1) 상단 헤더 갱신
+  const currHeader = appRoot.querySelector('.top-header');
+  const nextHeader = temp.querySelector('.top-header');
+  if (currHeader && nextHeader && currHeader.innerHTML !== nextHeader.innerHTML) {
+    currHeader.innerHTML = nextHeader.innerHTML;
+  }
+
+  // 2) 별명 선택 바 추가/제거/갱신
+  const currNick = appRoot.querySelector('.nickname-bar');
+  const nextNick = temp.querySelector('.nickname-bar');
+  if (currNick && !nextNick) {
+    currNick.remove();
+  } else if (!currNick && nextNick && currHeader) {
+    currHeader.insertAdjacentElement('afterend', nextNick);
+  } else if (currNick && nextNick && currNick.innerHTML !== nextNick.innerHTML) {
+    const activeNickInput = document.activeElement?.closest?.('[data-form="inline-nickname"]');
+    if (!activeNickInput) {
+      currNick.innerHTML = nextNick.innerHTML;
+    }
+  }
+
+  // 3) 배너 갱신
+  const currBanner = appRoot.querySelector('.banner-wrap');
+  const nextBanner = temp.querySelector('.banner-wrap');
+  if (currBanner && nextBanner && currBanner.innerHTML !== nextBanner.innerHTML) {
+    currBanner.innerHTML = nextBanner.innerHTML;
+  }
+
+  // 4) 데스크톱 탭 카운트 갱신
+  const currTabs = appRoot.querySelector('.desktop-tabs');
+  const nextTabs = temp.querySelector('.desktop-tabs');
+  if (currTabs && nextTabs && currTabs.innerHTML !== nextTabs.innerHTML) {
+    currTabs.innerHTML = nextTabs.innerHTML;
+  }
+
+  // 5) 장소 분류 필터 필 갱신 (가로 스크롤 보존)
+  const currPills = appRoot.querySelector('.places-cat-toolbar .filter-pills');
+  const nextPills = temp.querySelector('.places-cat-toolbar .filter-pills');
+  if (currPills && nextPills && currPills.innerHTML !== nextPills.innerHTML) {
+    const prevLeft = currPills.scrollLeft;
+    currPills.innerHTML = nextPills.innerHTML;
+    currPills.scrollLeft = prevLeft;
+  }
+
+  // 6) 미반영만 토글 버튼 상태 갱신
+  const currUnsched = appRoot.querySelector('[data-action="toggle-unscheduled-only"]');
+  const nextUnsched = temp.querySelector('[data-action="toggle-unscheduled-only"]');
+  if (currUnsched && nextUnsched) {
+    currUnsched.className = nextUnsched.className;
+    currUnsched.innerHTML = nextUnsched.innerHTML;
+  }
+
+  // 7) 검색창 placeholder와 지우기 버튼만 갱신 (input DOM/포커스/IME 절대 유지)
+  const currSearch = appRoot.querySelector('[data-action-input="place-search"]');
+  const nextSearch = temp.querySelector('[data-action-input="place-search"]');
+  if (currSearch && nextSearch) {
+    const nextPh = nextSearch.getAttribute('placeholder') || '';
+    if (currSearch.getAttribute('placeholder') !== nextPh) {
+      currSearch.setAttribute('placeholder', nextPh);
+    }
+  }
+
+  // 8) 지도 핀·동선·프리뷰 카드 동기화 (팬/줌 절대 유지)
+  const filtered = getFilteredPlaces(store.state);
+  syncMapSearchCountBanner(filtered.length);
+  placesMap.sync(store.state, filtered);
+}
+
+function syncPinModalState() {
+  if (store.state.pinRequired && !currentModalOpen) {
+    openModal(renderPinPromptModal(store.state.pinError));
+  } else if (!store.state.pinRequired && modalRoot.querySelector('[data-form="submit-pin"]')) {
+    closeModal();
   }
 }
 
@@ -76,6 +196,18 @@ function render() {
 
   const activeEl = document.activeElement;
   const isPlaceSearch = Boolean(activeEl?.matches?.('[data-action-input="place-search"]'));
+  const isPlacesMapActive =
+    store.state.ui.activeTab === 'restaurants' &&
+    store.state.ui.placeViewMode === 'map';
+
+  // 장소 지도 모드가 이미 마운트된 경우: 지도 캔버스(팬/줌)와 검색창을 절대 파괴하지 않고 부분 갱신
+  if (isPlacesMapActive && placesMap.isMountedIn(appRoot)) {
+    const nextHtml = renderApp(store.state, { codeGsText, codeGsLoaded });
+    patchMountedPlacesMapChrome(nextHtml);
+    lastRenderedHtml = nextHtml;
+    syncPinModalState();
+    return;
+  }
 
   // 장소 검색창에 포커스가 있을 때(백그라운드 5초 폴링 포함)는 검색 <input>을 교체하지 않고 결과 영역만 부분 갱신
   if (isPlaceSearch && store.state.ui.activeTab === 'restaurants' && document.getElementById('places-results-region')) {
@@ -95,12 +227,17 @@ function render() {
     if (nextPresEl && currPresEl) {
       currPresEl.textContent = nextPresEl.textContent;
     }
+    syncPinModalState();
     return;
   }
 
   const nextHtml = renderApp(store.state, { codeGsText, codeGsLoaded });
 
   if (nextHtml !== lastRenderedHtml) {
+    if (!isPlacesMapActive && placesMap.map) {
+      placesMap.unmount({ preserveView: true });
+    }
+
     // 체크리스트 빠른 입력창 / 별명 입력창 포커스 및 스크롤 위치 보존
     const prevScrollY = window.scrollY;
     const prevHorizontalScrolls = Array.from(
@@ -137,12 +274,14 @@ function render() {
     }
   }
 
-  // PIN 필요 시 자동으로 PIN 모달 표시
-  if (store.state.pinRequired && !currentModalOpen) {
-    openModal(renderPinPromptModal(store.state.pinError));
-  } else if (!store.state.pinRequired && modalRoot.querySelector('[data-form="submit-pin"]')) {
-    closeModal();
+  if (isPlacesMapActive) {
+    const region = document.getElementById('places-results-region');
+    if (region) {
+      placesMap.mount(region, store.state, getFilteredPlaces(store.state));
+    }
   }
+
+  syncPinModalState();
 }
 
 function openModal(html) {
@@ -322,6 +461,58 @@ document.addEventListener('click', async (event) => {
     case 'filter-day': {
       const day = actionEl.getAttribute('data-day');
       store.setUI({ dayFilter: day === 'all' ? 'all' : Number(day) });
+      break;
+    }
+
+    case 'switch-place-view': {
+      const view = actionEl.getAttribute('data-view') === 'map' ? 'map' : 'list';
+      if (store.state.ui.placeViewMode === view) break;
+
+      store.setUI({ placeViewMode: view }, { silent: true });
+
+      appRoot.querySelectorAll('[data-action="switch-place-view"]').forEach((btn) => {
+        const isTarget = btn.getAttribute('data-view') === view;
+        btn.classList.toggle('active', isTarget);
+        btn.setAttribute('aria-selected', isTarget ? 'true' : 'false');
+      });
+
+      const sortControl = appRoot.querySelector('.places-sort-segmented');
+      if (sortControl) {
+        sortControl.hidden = view === 'map';
+      }
+
+      const region = document.getElementById('places-results-region');
+      if (region) {
+        if (view === 'map') {
+          region.innerHTML = renderPlacesMapShell(store.state);
+          placesMap.mount(region, store.state, getFilteredPlaces(store.state));
+        } else {
+          placesMap.unmount({ preserveView: true });
+          region.innerHTML = renderPlacesResults(store.state);
+        }
+      }
+      lastRenderedHtml = '';
+      break;
+    }
+
+    case 'map-fit-bounds': {
+      placesMap.fitAllBounds({ animate: true });
+      break;
+    }
+
+    case 'map-toggle-route': {
+      const isOn = placesMap.toggleRoute();
+      showToast(isOn ? '일차별 동선을 지도에 표시했어요!' : '동선 표시를 껐어요.', 'default');
+      break;
+    }
+
+    case 'map-close-preview': {
+      placesMap.closePreview();
+      break;
+    }
+
+    case 'map-toggle-unlocated': {
+      placesMap.toggleUnlocatedPanel();
       break;
     }
 
