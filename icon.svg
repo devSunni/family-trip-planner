@@ -1,19 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#19191B"/>
-      <stop offset="100%" stop-color="#0E0E10"/>
-    </linearGradient>
-  </defs>
-  <rect width="512" height="512" fill="url(#bg)"/>
-  <text
-    x="256"
-    y="290"
-    text-anchor="middle"
-    fill="#FFFFFF"
-    font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif"
-    font-size="110"
-    font-weight="800"
-    letter-spacing="-1.5"
-  ><tspan fill="#007AFF">j</tspan><tspan fill="#FFFFFF" dx="1">Travel</tspan></text>
+  <rect width="512" height="512" fill="#FFFFFF"/>
+  <path
+    d="M 103 331
+       C 103 367, 132 385, 164 385
+       C 208 385, 234 344, 234 252
+       L 234 190
+       C 234 146, 214 127, 190 127
+       C 164 127, 150 146, 150 168
+       C 150 192, 168 207, 193 207
+       C 226 207, 260 176, 304 150
+       C 334 132, 358 127, 377 127
+       C 399 127, 410 137, 410 151
+       C 410 165, 397 175, 372 177
+       C 336 179, 323 196, 323 236
+       L 323 384"
+    fill="none"
+    stroke="#000000"
+    stroke-width="25"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
 </svg>

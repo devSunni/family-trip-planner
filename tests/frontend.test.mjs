@@ -404,7 +404,9 @@ test('UI 라벨 일관성 및 Smart Paste 모달 마크업 검증: 장소 용어
   assert.match(indexHtml, /apple-mobile-web-app-title" content="jTravel"/);
   assert.match(indexHtml, /styles\.css\?v=13/);
   assert.match(indexHtml, /src\/main\.js\?v=13/);
-  assert.match(indexHtml, /icon-180\.png\?v=13/);
+  assert.match(indexHtml, /icon-180\.png\?v=14/);
+  assert.match(indexHtml, /icon\.svg\?v=14/);
+  assert.match(indexHtml, /manifest\.webmanifest\?v=14/);
   assert.ok(!indexHtml.includes('</script></script>'), 'index.html에 중복 </script> 닫는 태그가 없어야 함');
   assert.match(indexHtml, /leaflet@1\.9\.4|leaflet\/1\.9\.4/);
   assert.match(indexHtml, /theme-color" content="#F7F7F8"/);
@@ -1001,7 +1003,8 @@ test('타이포그래피 앱 아이콘: icon.svg + icon-180.png + icon-512.png �
   assert.equal(existsSync(png512Url), true, 'PWA용 icon-512.png 파일이 존재해야 함');
 
   const svgText = readFileSync(svgUrl, 'utf8');
-  assert.match(svgText, />j<.*>Travel</, 'icon.svg는 타이포그래피 브랜드 "jTravel"을 포함해야 함');
+  assert.match(svgText, /fill="#FFFFFF"/, 'icon.svg는 순백(#FFFFFF) 배경이어야 함');
+  assert.match(svgText, /<path[\s\S]*stroke="#000000"[\s\S]*stroke-linecap="round"/, 'icon.svg는 굵은 순흑(#000000) 단선 모노라인 벡터 path여야 함');
 
   // PNG 시그니처 및 IHDR 크기(180x180, 512x512) 검증
   const buf180 = readFileSync(png180Url);
@@ -1017,8 +1020,10 @@ test('타이포그래피 앱 아이콘: icon.svg + icon-180.png + icon-512.png �
   const manifest = JSON.parse(readFileSync(manifestUrl, 'utf8'));
   assert.equal(manifest.name, 'jTravel');
   assert.equal(manifest.short_name, 'jTravel');
-  assert.ok(manifest.icons.some((i) => i.src.includes('icon-180.png?v=13') && i.sizes === '180x180'));
-  assert.ok(manifest.icons.some((i) => i.src.includes('icon-512.png?v=13') && i.sizes === '512x512'));
+  assert.equal(manifest.background_color, '#FFFFFF');
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon.svg?v=14')));
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon-180.png?v=14') && i.sizes === '180x180'));
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon-512.png?v=14') && i.sizes === '512x512'));
 });
 
 test('구글맵 지원 & 해외여행 대응: URL 생성, 공유 문구 파싱, 좌표 추출, 글로벌 지오코딩 & 글로벌 타일 판별', async () => {

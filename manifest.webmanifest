@@ -5,24 +5,24 @@
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#F7F7F8",
+  "background_color": "#FFFFFF",
   "theme_color": "#111111",
   "lang": "ko",
   "icons": [
     {
-      "src": "./icon.svg?v=13",
+      "src": "./icon.svg?v=14",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"
     },
     {
-      "src": "./icon-180.png?v=13",
+      "src": "./icon-180.png?v=14",
       "sizes": "180x180",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "./icon-512.png?v=13",
+      "src": "./icon-512.png?v=14",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
