@@ -16,8 +16,8 @@ import {
   parseScheduleMemoAndDay,
   normalizeTime,
   normalizeDate
-} from './constants.js?v=15';
-import { STORAGE_KEYS, extractFirstUrl, normalizeTripId } from './share.js?v=15';
+} from './constants.js?v=16';
+import { STORAGE_KEYS, extractFirstUrl, normalizeTripId } from './share.js?v=16';
 
 export const PRESENCE_TTL_MS = 45000;
 export const PRESENCE_CLIENT_ID_KEY = 'jtravel_client_id';

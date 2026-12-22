@@ -143,7 +143,29 @@ export function calculateTripDaysFromRange(startDateStr, endDateStr, fallback = 
  */
 export const DEFAULT_API_URL = 'https://jtravel-66d59-default-rtdb.asia-southeast1.firebasedatabase.app';
 
-export const LEGACY_DEFAULT_APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzGg_DWhj-eK_NORDbk58CLrlhjQoMq-9bDKQggdCJSmsnAx70g7WxNbupvbSCmfgdaoQ/exec';
+export const LEGACY_DEFAULT_APPS_SCRIPT_DEPLOYMENT_ID = 'AKfycbzGg_DWhj-eK_NORDbk58CLrlhjQoMq-9bDKQggdCJSmsnAx70g7WxNbupvbSCmfgdaoQ';
+
+export const LEGACY_DEFAULT_APPS_SCRIPT_URL = `https://script.google.com/macros/s/${LEGACY_DEFAULT_APPS_SCRIPT_DEPLOYMENT_ID}/exec`;
+
+/**
+ * 구 기본 Google Apps Script URL 여부 판별 (트레일링 슬래시·쿼리 파라미터·경로 변형 포함)
+ */
+export function isLegacyDefaultAppsScriptUrl(url) {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.replace(/\/+$/, '') === LEGACY_DEFAULT_APPS_SCRIPT_URL) return true;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      (host === 'script.google.com' || host === 'script.googleusercontent.com') &&
+      parsed.pathname.includes(LEGACY_DEFAULT_APPS_SCRIPT_DEPLOYMENT_ID)
+    );
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Firebase Realtime Database URL 여부 판별 (.firebasedatabase.app / .firebaseio.com)

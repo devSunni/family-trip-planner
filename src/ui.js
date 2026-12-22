@@ -37,8 +37,8 @@ import {
   buildNaverMapUrl,
   buildKakaoMapUrl,
   buildGoogleMapUrl
-} from './constants.js?v=15';
-import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=15';
+} from './constants.js?v=16';
+import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=16';
 
 /**
  * Apple SF Symbols × Threads 스타일 미니멀 모노크롬 SVG 아웃라인 아이콘

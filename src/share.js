@@ -3,7 +3,7 @@
  * 보안 원칙: 공유 링크 해시(#api=... / #trip=...)에는 절대 PIN을 포함하지 않음!
  */
 
-import { isFirebaseUrl } from './constants.js?v=15';
+import { isFirebaseUrl } from './constants.js?v=16';
 
 export { isFirebaseUrl };
 

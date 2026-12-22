@@ -2,7 +2,7 @@
  * 앱 진입점 (부트스트랩, 이벤트 위임, Apple 뒤로가기, 스크롤 컴팩트 헤더, 실시간 동기화)
  */
 
-import { TripStore, resolveBackNavigation } from './store.js?v=15';
+import { TripStore, resolveBackNavigation } from './store.js?v=16';
 import {
   APP_NAME,
   DEFAULT_API_URL,
@@ -15,7 +15,7 @@ import {
   normalizeDate,
   buildScheduleDraftFromPlace,
   getPlaceCategoryMeta
-} from './constants.js?v=15';
+} from './constants.js?v=16';
 import {
   STORAGE_KEYS,
   buildShareLink,
@@ -25,7 +25,7 @@ import {
   inferPlaceCategory,
   extractFirstUrl,
   mergeAddressIntoMemo
-} from './share.js?v=15';
+} from './share.js?v=16';
 import {
   renderApp,
   renderPlacesResults,
@@ -39,8 +39,8 @@ import {
   renderConflictModal,
   renderPinPromptModal,
   showToast
-} from './ui.js?v=15';
-import { PlacesMapController } from './map.js?v=15';
+} from './ui.js?v=16';
+import { PlacesMapController } from './map.js?v=16';
 
 const store = new TripStore();
 const appRoot = document.getElementById('app');
@@ -863,7 +863,7 @@ document.addEventListener('click', async (event) => {
       );
       const msg = store.state.mode === 'remote'
         ? '가족 공유 링크를 복사했어요.'
-        : '현재 앱 주소를 복사했어요. (실시간 공유는 시트 연동 후 가능)';
+        : '현재 앱 주소를 복사했어요. (실시간 공유는 백엔드 연동 후 가능)';
       await copyToClipboard(url, msg);
       break;
     }

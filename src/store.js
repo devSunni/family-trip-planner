@@ -2,7 +2,7 @@
  * 중앙 상태 스토어 + Firebase 0.2초 SSE 실시간 푸시 / Apps Script 5초 폴링 + 0ms 낙관적 UI + 충돌 처리
  */
 
-import { FirebaseRealtimeClient, AppsScriptClient, LocalDemoClient } from './api.js?v=15';
+import { FirebaseRealtimeClient, AppsScriptClient, LocalDemoClient } from './api.js?v=16';
 import {
   APP_NAME,
   DEFAULT_USER_NAME,
@@ -10,6 +10,7 @@ import {
   LEGACY_DEFAULT_APPS_SCRIPT_URL,
   DEFAULT_TRIP_DAYS,
   isFirebaseUrl,
+  isLegacyDefaultAppsScriptUrl,
   clampTripDays,
   parseMetaNoticeAndDays,
   encodeMetaNoticeWithDays,
@@ -17,14 +18,14 @@ import {
   encodeScheduleMemoWithDay,
   normalizeTime,
   normalizeDate
-} from './constants.js?v=15';
+} from './constants.js?v=16';
 import {
   STORAGE_KEYS,
   parseShareHashParams,
   isValidBackendUrl,
   extractFirstUrl,
   normalizeTripId
-} from './share.js?v=15';
+} from './share.js?v=16';
 
 export const POLL_INTERVAL_MS = 5000;
 export const FIREBASE_FALLBACK_POLL_MS = 15000;
@@ -100,11 +101,7 @@ export class TripStore {
     this.defaultApiUrl = fallbackUrl;
 
     // 기존 기본 구글 시트 URL이 저장되어 있던 사용자는 신규 기본 Firebase RTDB로 무중단 자동 전환
-    if (
-      isFirebaseUrl(fallbackUrl) &&
-      storedUrl &&
-      normalizeUrlForCompare(storedUrl) === normalizeUrlForCompare(LEGACY_DEFAULT_APPS_SCRIPT_URL)
-    ) {
+    if (isFirebaseUrl(fallbackUrl) && isLegacyDefaultAppsScriptUrl(storedUrl)) {
       storedUrl = '';
       this.storage.removeItem(STORAGE_KEYS.API_URL);
     }
@@ -189,29 +186,46 @@ export class TripStore {
   _loadSavedTrips(defaultApiUrl, activeApiUrl, activeTripId) {
     const normDefault = normalizeUrlForCompare(defaultApiUrl);
     const normActive = normalizeUrlForCompare(activeApiUrl);
-    const normLegacy = normalizeUrlForCompare(LEGACY_DEFAULT_APPS_SCRIPT_URL);
+    const shouldUpgradeLegacy = isFirebaseUrl(normDefault);
     let list = [];
+    let migrated = false;
     try {
       const raw = this.storage.getItem(STORAGE_KEYS.SAVED_TRIPS);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-          list = parsed
-            .filter((t) => t && typeof t === 'object' && isValidBackendUrl(t.apiUrl))
-            .map((t) => {
-              let cleanApi = normalizeUrlForCompare(t.apiUrl);
-              const cleanTrip = normalizeTripId(t.tripId || '');
-              if (isFirebaseUrl(normDefault) && t.id === 'trip_default' && cleanApi === normLegacy && !cleanTrip) {
-                cleanApi = normDefault;
+          const seen = new Map();
+          for (const t of parsed) {
+            if (!t || typeof t !== 'object' || !isValidBackendUrl(t.apiUrl)) continue;
+            let cleanApi = normalizeUrlForCompare(t.apiUrl);
+            const cleanTrip = normalizeTripId(t.tripId || '');
+            let entryId = String(t.id || generateClientId('trip'));
+            if (shouldUpgradeLegacy && isLegacyDefaultAppsScriptUrl(cleanApi)) {
+              cleanApi = normDefault;
+              if (!cleanTrip) entryId = 'trip_default';
+              migrated = true;
+            }
+            const isDef = Boolean(normDefault && cleanApi === normDefault && !cleanTrip);
+            if (isDef) entryId = 'trip_default';
+            const dedupeKey = `${cleanApi}|${cleanTrip}`;
+            const entry = {
+              id: entryId,
+              label: String(t.label || (isDef ? '기본 공유 여행' : '저장된 여행')).trim().slice(0, 40),
+              apiUrl: cleanApi,
+              tripId: cleanTrip,
+              isDefault: isDef
+            };
+            if (seen.has(dedupeKey)) {
+              migrated = true;
+              const prevIdx = seen.get(dedupeKey);
+              if (entry.isDefault && !list[prevIdx].isDefault) {
+                list[prevIdx] = entry;
               }
-              return {
-                id: String(t.id || generateClientId('trip')),
-                label: String(t.label || '저장된 여행').trim().slice(0, 40),
-                apiUrl: cleanApi,
-                tripId: cleanTrip,
-                isDefault: Boolean(normDefault && cleanApi === normDefault && !cleanTrip)
-              };
-            });
+              continue;
+            }
+            seen.set(dedupeKey, list.length);
+            list.push(entry);
+          }
         }
       }
     } catch {
@@ -240,6 +254,14 @@ export class TripStore {
         tripId: activeTripId,
         isDefault: Boolean(normDefault && normActive === normDefault && !activeTripId)
       });
+    }
+
+    if (migrated) {
+      try {
+        this.storage.setItem(STORAGE_KEYS.SAVED_TRIPS, JSON.stringify(list));
+      } catch {
+        // ignore quota
+      }
     }
 
     return list;
@@ -342,8 +364,12 @@ export class TripStore {
    * URL 해시(#api=...&trip=...)에 공유 백엔드 또는 여행 분리 ID가 들어있으면 자동 연결 (무로그인)
    */
   applyShareHash(hashString) {
-    const { apiUrl: sharedApi, tripId: sharedTripId } = parseShareHashParams(hashString);
-    if (!sharedApi && !sharedTripId) return false;
+    const { apiUrl: rawSharedApi, tripId: sharedTripId } = parseShareHashParams(hashString);
+    if (!rawSharedApi && !sharedTripId) return false;
+    const sharedApi =
+      rawSharedApi && isFirebaseUrl(this.defaultApiUrl) && isLegacyDefaultAppsScriptUrl(rawSharedApi)
+        ? this.defaultApiUrl
+        : rawSharedApi;
     const targetApi = normalizeUrlForCompare(sharedApi || this.state.apiUrl || this.defaultApiUrl);
     const targetTripId = sharedTripId || '';
     if (!targetApi) return false;

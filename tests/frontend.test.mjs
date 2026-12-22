@@ -21,6 +21,7 @@ import {
 import {
   DEFAULT_API_URL,
   LEGACY_DEFAULT_APPS_SCRIPT_URL,
+  isLegacyDefaultAppsScriptUrl,
   createInitialData,
   clampTripDays,
   parseMetaNoticeAndDays,
@@ -415,11 +416,11 @@ test('UI 라벨 일관성 및 Smart Paste 모달 마크업 검증: 장소 용어
   assert.ok(!indexHtml.includes('식당 투표'), 'index.html에 "식당 투표" 문구가 없어야 함');
   assert.match(indexHtml, /<title>jTravel<\/title>/);
   assert.match(indexHtml, /apple-mobile-web-app-title" content="jTravel"/);
-  assert.match(indexHtml, /styles\.css\?v=15/);
-  assert.match(indexHtml, /src\/main\.js\?v=15/);
-  assert.match(indexHtml, /icon-180\.png\?v=15/);
-  assert.match(indexHtml, /icon\.svg\?v=15/);
-  assert.match(indexHtml, /manifest\.webmanifest\?v=15/);
+  assert.match(indexHtml, /styles\.css\?v=16/);
+  assert.match(indexHtml, /src\/main\.js\?v=16/);
+  assert.match(indexHtml, /icon-180\.png\?v=16/);
+  assert.match(indexHtml, /icon\.svg\?v=16/);
+  assert.match(indexHtml, /manifest\.webmanifest\?v=16/);
   assert.ok(!indexHtml.includes('</script></script>'), 'index.html에 중복 </script> 닫는 태그가 없어야 함');
   assert.match(indexHtml, /leaflet@1\.9\.4|leaflet\/1\.9\.4/);
   assert.match(indexHtml, /theme-color" content="#F7F7F8"/);
@@ -1034,9 +1035,9 @@ test('타이포그래피 앱 아이콘: icon.svg + icon-180.png + icon-512.png �
   assert.equal(manifest.name, 'jTravel');
   assert.equal(manifest.short_name, 'jTravel');
   assert.equal(manifest.background_color, '#FFFFFF');
-  assert.ok(manifest.icons.some((i) => i.src.includes('icon.svg?v=15')));
-  assert.ok(manifest.icons.some((i) => i.src.includes('icon-180.png?v=15') && i.sizes === '180x180'));
-  assert.ok(manifest.icons.some((i) => i.src.includes('icon-512.png?v=15') && i.sizes === '512x512'));
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon.svg?v=16')));
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon-180.png?v=16') && i.sizes === '180x180'));
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon-512.png?v=16') && i.sizes === '512x512'));
 });
 
 test('구글맵 지원 & 해외여행 대응: URL 생성, 공유 문구 파싱, 좌표 추출, 글로벌 지오코딩 & 글로벌 타일 판별', async () => {
@@ -1208,8 +1209,19 @@ test('Firebase URL 판별(isFirebaseUrl) 및 백엔드 URL 검증 + 구 기본 A
   assert.equal(isValidBackendUrl(LEGACY_DEFAULT_APPS_SCRIPT_URL), true);
   assert.equal(isValidBackendUrl('javascript:alert(1)'), false);
 
-  // 기존 기본 Apps Script URL이 localStorage에 저장되어 있으면 기본 Firebase로 자동 전환
-  const mem = new Map([[STORAGE_KEYS.API_URL, LEGACY_DEFAULT_APPS_SCRIPT_URL]]);
+  // 기존 기본 Apps Script URL이 localStorage(API_URL 및 수동 저장된 savedTrips 포함)에 저장되어 있으면 기본 Firebase로 자동 전환 및 영속화
+  assert.equal(isLegacyDefaultAppsScriptUrl(LEGACY_DEFAULT_APPS_SCRIPT_URL), true);
+  assert.equal(isLegacyDefaultAppsScriptUrl(`${LEGACY_DEFAULT_APPS_SCRIPT_URL}?foo=1`), true);
+  assert.equal(isLegacyDefaultAppsScriptUrl('https://script.google.com/macros/s/AKfycb_other/exec'), false);
+
+  const mem = new Map([
+    [STORAGE_KEYS.API_URL, `${LEGACY_DEFAULT_APPS_SCRIPT_URL}/`],
+    [STORAGE_KEYS.SAVED_TRIPS, JSON.stringify([
+      { id: 'trip_manual_123', label: '경주 여행', apiUrl: LEGACY_DEFAULT_APPS_SCRIPT_URL, tripId: '', isDefault: false },
+      { id: 'trip_legacy_osaka', label: '오사카 분리', apiUrl: LEGACY_DEFAULT_APPS_SCRIPT_URL, tripId: 'osaka', isDefault: false },
+      { id: 'trip_custom_sheet', label: '별도 개인 시트', apiUrl: 'https://script.google.com/macros/s/AKfycb_custom_keep/exec', tripId: '', isDefault: false }
+    ])]
+  ]);
   const storage = {
     getItem: (k) => (mem.has(k) ? mem.get(k) : null),
     setItem: (k, v) => mem.set(k, String(v)),
@@ -1219,6 +1231,30 @@ test('Firebase URL 판별(isFirebaseUrl) 및 백엔드 URL 검증 + 구 기본 A
   assert.equal(migratedStore.state.apiUrl, DEFAULT_API_URL);
   assert.equal(migratedStore.state.backendType, 'firebase');
   assert.equal(migratedStore.isFirebaseBackend(), true);
+  assert.equal(storage.getItem(STORAGE_KEYS.API_URL), null, '구 기본 API_URL 키는 정리되어야 함');
+
+  // savedTrips 내 수동 저장 구 URL 항목이 모두 Firebase로 업그레이드·중복 제거되고 즉시 localStorage에 영속화되어야 함
+  const persistedTrips = JSON.parse(storage.getItem(STORAGE_KEYS.SAVED_TRIPS));
+  assert.equal(persistedTrips.length, 3);
+  assert.equal(persistedTrips.filter((t) => t.apiUrl === DEFAULT_API_URL && !t.tripId).length, 1);
+  assert.equal(persistedTrips.some((t) => t.apiUrl === DEFAULT_API_URL && t.tripId === 'osaka'), true);
+  assert.equal(persistedTrips.some((t) => t.apiUrl === 'https://script.google.com/macros/s/AKfycb_custom_keep/exec'), true);
+  assert.equal(persistedTrips.some((t) => isLegacyDefaultAppsScriptUrl(t.apiUrl)), false, '구 기본 Apps Script URL이 savedTrips에 남아 있으면 안 됨');
+
+  // 구 기본 공유 링크(#api=<LEGACY_URL>) 진입 시에도 Firebase로 자동 업그레이드
+  const hashMem = new Map();
+  const hashStorage = {
+    getItem: (k) => (hashMem.has(k) ? hashMem.get(k) : null),
+    setItem: (k, v) => hashMem.set(k, String(v)),
+    removeItem: (k) => hashMem.delete(k)
+  };
+  const hashStore = new TripStore({ storage: hashStorage });
+  hashStore.applyShareHash(`#api=${encodeURIComponent(LEGACY_DEFAULT_APPS_SCRIPT_URL)}`);
+  assert.equal(hashStore.state.apiUrl, DEFAULT_API_URL);
+  assert.equal(hashStore.state.backendType, 'firebase');
+  assert.equal(hashStore.isFirebaseBackend(), true);
+  assert.equal(hashStorage.getItem(STORAGE_KEYS.API_URL), null);
+  hashStore.stopPolling();
   migratedStore.stopPolling();
 
   // 사용자가 직접 입력한 커스텀 Apps Script URL은 AppsScriptClient로 그대로 유지
