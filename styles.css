@@ -2652,14 +2652,16 @@ body.header-compact .top-header .trip-title {
 
 /* Apple Maps Bottom Preview Card */
 .map-preview-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: saturate(180%) blur(16px);
+  -webkit-backdrop-filter: saturate(180%) blur(16px);
+  border: var(--hairline) solid var(--border);
   border-radius: 16px;
-  padding: 14px 16px;
-  box-shadow: var(--shadow-md);
+  padding: 12px 14px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   animation: mapPreviewSlideUp 0.22s var(--ease-spring);
 }
 
@@ -2771,16 +2773,22 @@ body.header-compact .top-header .trip-title {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 7px;
-  margin-top: 4px;
-  padding-top: 10px;
+  gap: 6px;
+  margin-top: 2px;
+  padding-top: 8px;
   border-top: var(--hairline) solid var(--separator);
 }
 
+.map-preview-actions .btn-sm {
+  min-height: 31px;
+  padding: 4px 10px;
+  font-size: 0.77rem;
+}
+
 .map-preview-link {
-  min-height: 34px;
-  padding: 5px 11px;
-  font-size: 0.8rem;
+  min-height: 31px;
+  padding: 4px 10px;
+  font-size: 0.77rem;
 }
 
 /* Unlocated Places Panel */
