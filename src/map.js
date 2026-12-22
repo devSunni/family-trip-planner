@@ -21,8 +21,8 @@ import {
   extractAddressFromMemo
 } from './map-coords.js?v=9';
 
-const CARTO_VOYAGER_URL = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
-const CARTO_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OSM</a> &copy; <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>';
+const PRIMARY_TILE_URL = 'https://xdworld.vworld.kr/2d/Base/service/{z}/{x}/{y}.png';
+const PRIMARY_ATTRIBUTION = '&copy; <a href="https://www.vworld.kr" target="_blank" rel="noopener">VWorld</a>';
 const OSM_FALLBACK_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
 
@@ -292,21 +292,21 @@ export class PlacesMapController {
     let tileLoadCount = 0;
     let tileErrorCount = 0;
 
-    const cartoLayer = L.tileLayer(CARTO_VOYAGER_URL, {
-      subdomains: 'abcd',
-      maxZoom: 19,
-      attribution: CARTO_ATTRIBUTION
+    const primaryLayer = L.tileLayer(PRIMARY_TILE_URL, {
+      minZoom: 6,
+      maxZoom: 18,
+      attribution: PRIMARY_ATTRIBUTION
     });
 
-    cartoLayer.on('tileload', () => {
+    primaryLayer.on('tileload', () => {
       tileLoadCount += 1;
     });
 
-    cartoLayer.on('tileerror', () => {
+    primaryLayer.on('tileerror', () => {
       tileErrorCount += 1;
       if (!this.usingOsmFallback && tileLoadCount === 0 && tileErrorCount >= 4 && this.map) {
         this.usingOsmFallback = true;
-        this.map.removeLayer(cartoLayer);
+        this.map.removeLayer(primaryLayer);
         this.tileLayer = L.tileLayer(OSM_FALLBACK_URL, {
           maxZoom: 19,
           attribution: OSM_ATTRIBUTION
@@ -314,7 +314,7 @@ export class PlacesMapController {
       }
     });
 
-    this.tileLayer = cartoLayer.addTo(this.map);
+    this.tileLayer = primaryLayer.addTo(this.map);
   }
 
   unmount({ preserveView = false } = {}) {
@@ -629,7 +629,7 @@ export class PlacesMapController {
         const key = `${place.id}|${place.name}|${place.memo || ''}`;
         this.geocodeAttemptedKeys.add(key);
 
-        const resolved = await geocodePlace(place, { delayMs: 550 });
+        const resolved = await geocodePlace(place, { delayMs: 1100 });
         if (myToken !== this.geocodeToken || !this.map) break;
 
         if (resolved && this.lastState) {
@@ -638,7 +638,7 @@ export class PlacesMapController {
         }
 
         if (i < pending.length - 1) {
-          await new Promise((r) => setTimeout(r, 650));
+          await new Promise((r) => setTimeout(r, 1100));
         }
       }
     } finally {

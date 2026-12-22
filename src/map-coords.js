@@ -208,20 +208,20 @@ export function buildGeocodeQueries(place) {
 
   if (address) {
     const expanded = expandKoreanProvince(address);
-    // 1. 전체 추출 주소 (+ 약어 확장)
-    pushQuery(address, false);
+    // 1. 광역시/도 정식명칭 확장 주소 우선 시도 -> 원본 추출 주소 (Nominatim 한글 매칭률 극대화)
     if (expanded !== address) {
       pushQuery(expanded, false);
     }
+    pushQuery(address, false);
 
     // 2. 부번 제거 (예: 142-3 -> 142) 및 도로명 단위 (예: 경주시 경감로)
     if (/\d+-\d+$/.test(address)) {
       const noSub = address.replace(/-\d+$/, '');
-      pushQuery(noSub, false);
       const expandedNoSub = expandKoreanProvince(noSub);
       if (expandedNoSub !== noSub) {
         pushQuery(expandedNoSub, false);
       }
+      pushQuery(noSub, false);
     }
 
     const cityMatch = address.match(/([가-힣]+(?:시|군|구))/);
@@ -369,16 +369,10 @@ export async function geocodePlace(place, { fetchImpl, storage, delayMs = 450 } 
       await sleep(delayMs);
     }
     const q = queries[i];
-    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=kr&q=${encodeURIComponent(q.query)}`;
+    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=kr&accept-language=ko&q=${encodeURIComponent(q.query)}`;
 
     try {
-      const res = await fetcher(url, {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json',
-          'Accept-Language': 'ko'
-        }
-      });
+      const res = await fetcher(url, { method: 'GET' });
       if (!res || !res.ok) continue;
       hadSuccessfulHttpResponse = true;
       const data = await res.json();

@@ -679,6 +679,10 @@ button:active,
   font-size: 0.79rem;
 }
 
+.places-sort-segmented[hidden] {
+  display: none;
+}
+
 /* Horizontal Filter Pills (iOS inertial scroll + edge fade mask) */
 .filter-pills {
   display: flex;

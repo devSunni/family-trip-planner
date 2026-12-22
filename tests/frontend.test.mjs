@@ -612,8 +612,8 @@ test('신규 장소 주소 추출 및 단계적 지오코딩 쿼리 생성: 보�
   assert.equal(extractAddressFromMemo('경북 경주시 포석로 1044 1층'), '경북 경주시 포석로 1044');
 
   const queries = buildGeocodeQueries(bomuntteul).map((q) => q.query);
-  assert.equal(queries[0], '경북 경주시 경감로 142-3');
-  assert.ok(queries.includes('경상북도 경주시 경감로 142-3'), '도 약어 확장 쿼리가 포함되어야 함');
+  assert.equal(queries[0], '경상북도 경주시 경감로 142-3', '도 약어 확장 주소가 첫 쿼리로 우선 시도되어야 함');
+  assert.ok(queries.includes('경북 경주시 경감로 142-3'), '원본 추출 주소 쿼리가 포함되어야 함');
   assert.ok(queries.includes('경북 경주시 경감로 142'), '건물 부번 제거 쿼리가 포함되어야 함');
   assert.ok(queries.includes('경주시 경감로'), '도로명 단위 폴백 쿼리가 포함되어야 함');
   assert.ok(queries.includes('보문뜰 경주'), '장소명 + 지역 힌트 폴백 쿼리가 포함되어야 함');
@@ -640,8 +640,8 @@ test('지오코딩 캐시(ftp_geocode_cache_v1) 히트/미스 및 Nominatim 단�
   const mockFetch = async (url) => {
     const q = new URL(url).searchParams.get('q');
     fetchedQueries.push(q);
-    // 첫 쿼리('경북 경주시 경감로 142-3')는 미스, 두 번째('경상북도 경주시 경감로 142-3')에서 성공 시뮬레이션
-    if (q === '경상북도 경주시 경감로 142-3') {
+    // 첫 쿼리('경상북도 경주시 경감로 142-3') 미스 시 다음 단계 폴백('경북 경주시 경감로 142-3') 성공 시뮬레이션
+    if (q === '경북 경주시 경감로 142-3') {
       return {
         ok: true,
         json: async () => [{ lat: '35.8151594', lon: '129.3560130' }]
