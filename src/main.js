@@ -2,9 +2,9 @@
  * 앱 진입점 (부트스트랩, 이벤트 위임, 가시성 기반 실시간 동기화, Code.gs 로드 & 복사)
  */
 
-import { TripStore } from './store.js?v=5';
-import { DEFAULT_API_URL, normalizeTime, normalizeDate, buildScheduleDraftFromPlace } from './constants.js?v=5';
-import { buildShareLink, isValidAppsScriptUrl, parseMapShareText, extractFirstUrl, mergeAddressIntoMemo } from './share.js?v=5';
+import { TripStore } from './store.js?v=6';
+import { DEFAULT_API_URL, normalizeTime, normalizeDate, buildScheduleDraftFromPlace, getPlaceCategoryMeta } from './constants.js?v=6';
+import { STORAGE_KEYS, buildShareLink, isValidAppsScriptUrl, parseMapShareText, inferPlaceCategory, extractFirstUrl, mergeAddressIntoMemo } from './share.js?v=6';
 import {
   renderApp,
   renderScheduleModal,
@@ -16,7 +16,7 @@ import {
   renderConflictModal,
   renderPinPromptModal,
   showToast
-} from './ui.js?v=5';
+} from './ui.js?v=6';
 
 const store = new TripStore();
 const appRoot = document.getElementById('app');
@@ -117,22 +117,63 @@ async function copyToClipboard(text, successMsg) {
   }
 }
 
+function getMapAutoAddPref() {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.MAP_AUTO_ADD) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setMapAutoAddPref(enabled) {
+  try {
+    localStorage.setItem(STORAGE_KEYS.MAP_AUTO_ADD, enabled ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function applyMapShareToForm(form, rawText, { clearPasteBox = true } = {}) {
   const parsed = parseMapShareText(rawText);
   if (!parsed.isMapShare) return false;
 
   const isRestaurant = form.getAttribute('data-form') === 'save-restaurant';
+  const isEdit = Boolean(form.querySelector('input[name="id"]')?.value?.trim());
   const placeInput = form.querySelector(isRestaurant ? 'input[name="name"]' : 'input[name="place"]');
+  const titleInput = !isRestaurant ? form.querySelector('input[name="title"]') : null;
+  const slotSelect = isRestaurant ? form.querySelector('select[name="slot"]') : null;
+  const schCatSelect = !isRestaurant ? form.querySelector('select[name="category"]') : null;
   const mapInput = form.querySelector('input[name="mapUrl"]');
   const memoInput = form.querySelector('textarea[name="memo"]');
   const pasteBox = form.querySelector('[data-map-paste-box="1"]');
   const statusEl = form.querySelector('[data-map-paste-status="1"]');
+  const previewEl = form.querySelector('[data-map-paste-preview="1"]');
+  const quickSubmitBtn = form.querySelector('[data-action="quick-submit-pasted-place"]');
+  const autoAddToggle = form.querySelector('[data-map-auto-add="1"]');
 
   const filledParts = [];
   if (parsed.placeName && placeInput) {
     placeInput.value = parsed.placeName;
-    filledParts.push(isRestaurant ? '식당 이름' : '장소');
+    filledParts.push('장소 이름');
   }
+  if (!isRestaurant && parsed.placeName && titleInput && !titleInput.value.trim()) {
+    titleInput.value = parsed.placeName;
+    filledParts.push('일정 제목');
+  }
+
+  let inferredCatMeta = null;
+  if (parsed.placeName || parsed.address) {
+    const inferredSlot = inferPlaceCategory(parsed.placeName, parsed.address);
+    inferredCatMeta = getPlaceCategoryMeta(inferredSlot);
+    if (isRestaurant && slotSelect && !isEdit && form.dataset.slotManual !== '1') {
+      slotSelect.value = inferredSlot;
+      filledParts.push(`분류(${inferredCatMeta.label})`);
+    } else if (!isRestaurant && schCatSelect && !isEdit && form.dataset.catManual !== '1') {
+      schCatSelect.value = inferredCatMeta.scheduleCategory;
+      filledParts.push(`분류(${inferredCatMeta.label})`);
+    }
+  }
+
   if (parsed.address && memoInput) {
     memoInput.value = mergeAddressIntoMemo(memoInput.value, parsed.address);
     filledParts.push('주소');
@@ -146,11 +187,32 @@ function applyMapShareToForm(form, rawText, { clearPasteBox = true } = {}) {
     pasteBox.value = '';
   }
 
+  if (previewEl && (parsed.placeName || parsed.address)) {
+    const summaryParts = [];
+    if (parsed.placeName) summaryParts.push(`📍 ${parsed.placeName}`);
+    if (inferredCatMeta) summaryParts.push(`${inferredCatMeta.icon} ${inferredCatMeta.label}`);
+    if (parsed.address) summaryParts.push(parsed.address);
+    previewEl.textContent = summaryParts.join(' · ');
+    previewEl.classList.add('is-visible');
+  }
+
   const label = filledParts.length > 0 ? filledParts.join('·') : '지도 정보';
   if (statusEl) {
     statusEl.textContent = `✅ ${label} 자동 입력 완료!`;
     statusEl.classList.add('is-visible');
   }
+
+  if (isRestaurant && !isEdit && parsed.placeName) {
+    if (autoAddToggle?.checked) {
+      form.dataset.autoAdded = '1';
+      form.requestSubmit();
+      return true;
+    }
+    if (quickSubmitBtn) {
+      quickSubmitBtn.hidden = false;
+    }
+  }
+
   showToast(`✅ ${label} 자동 입력 완료!`, 'success');
   return true;
 }
@@ -299,7 +361,16 @@ document.addEventListener('click', async (event) => {
     }
 
     case 'open-restaurant-modal': {
-      openModal(renderRestaurantModal(null, store.state.ui.slotFilter));
+      openModal(renderRestaurantModal(null, store.state.ui.slotFilter, { autoAdd: getMapAutoAddPref() }));
+      break;
+    }
+
+    case 'quick-submit-pasted-place': {
+      const form = actionEl.closest('form[data-form="save-restaurant"]');
+      if (form) {
+        form.dataset.autoAdded = '1';
+        form.requestSubmit();
+      }
       break;
     }
 
@@ -433,7 +504,7 @@ document.addEventListener('click', async (event) => {
     }
 
     case 'reset-demo': {
-      if (!confirm('이 기기에 저장된 로컬 일정·식당·메모를 모두 비울까요?')) return;
+      if (!confirm('이 기기에 저장된 로컬 일정·장소·메모를 모두 비울까요?')) return;
       store.resetDemoData();
       showToast('모든 로컬 데이터를 깔끔하게 비웠어요!', 'success');
       break;
@@ -571,18 +642,23 @@ document.addEventListener('submit', async (event) => {
       const tags = Array.from(new Set([...selectedChips, ...extraRaw]));
 
       let name = String(fd.get('name') || '').trim();
+      let slot = String(fd.get('slot') || 'place_food');
       let rawMap = String(fd.get('mapUrl') || '').trim();
       let memo = String(fd.get('memo') || '').trim();
       const parsedFallback = parseMapShareText(rawMap);
       if (parsedFallback.isMapShare) {
         if (!name && parsedFallback.placeName) name = parsedFallback.placeName;
         if (parsedFallback.address) memo = mergeAddressIntoMemo(memo, parsedFallback.address);
+        if (!id && form.dataset.slotManual !== '1' && (parsedFallback.placeName || parsedFallback.address)) {
+          slot = inferPlaceCategory(name, parsedFallback.address);
+        }
         rawMap = parsedFallback.mapUrl;
       }
 
+      const wasAutoAdded = form.dataset.autoAdded === '1';
       const item = {
         id: id || undefined,
-        slot: String(fd.get('slot') || 'place_food'),
+        slot,
         name,
         menu: String(fd.get('menu') || '').trim(),
         price: String(fd.get('price') || '').trim(),
@@ -601,7 +677,12 @@ document.addEventListener('submit', async (event) => {
         pendingConflict = { entity: 'restaurant', latestItem: res.latestItem, myDraft: item };
         openModal(renderConflictModal(pendingConflict));
       } else if (res?.ok) {
-        showToast(id ? '장소 정보를 수정했어요!' : '새 장소를 추가했어요!', 'success');
+        if (!id && wasAutoAdded) {
+          const catMeta = getPlaceCategoryMeta(item.slot);
+          showToast(`✨ '${item.name}' (${catMeta.icon} ${catMeta.label}) 바로 추가했어요!`, 'success');
+        } else {
+          showToast(id ? '장소 정보를 수정했어요!' : '새 장소를 추가했어요!', 'success');
+        }
       } else {
         showToast(res?.message || '저장에 실패했어요.', 'error');
       }
@@ -753,6 +834,26 @@ document.addEventListener('input', (event) => {
     if (parsed.isMapShare && (parsed.mapUrl || parsed.placeName)) {
       applyMapShareToForm(form, val, { clearPasteBox: true });
     }
+  }
+});
+
+// 자동 추가 토글 저장 및 수동 분류 선택 감지
+document.addEventListener('change', (event) => {
+  const target = event.target;
+  if (!target) return;
+  if (target.matches('[data-map-auto-add="1"]')) {
+    setMapAutoAddPref(Boolean(target.checked));
+    if (target.checked) {
+      showToast('이제 지도 문구를 붙여넣으면 바로 장소가 추가돼요!', 'default');
+    }
+    return;
+  }
+  const form = target.closest('form[data-form]');
+  if (!form) return;
+  if (target.matches('select[name="slot"]')) {
+    form.dataset.slotManual = '1';
+  } else if (target.matches('select[name="category"]')) {
+    form.dataset.catManual = '1';
   }
 });
 

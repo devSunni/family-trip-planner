@@ -26,8 +26,39 @@ import {
   isDirectKakaoUrl,
   buildNaverMapUrl,
   buildKakaoMapUrl
-} from './constants.js?v=5';
-import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=5';
+} from './constants.js?v=6';
+import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=6';
+
+/**
+ * Apple SF Symbols 스타일 미니멀 인라인 SVG 아이콘
+ */
+function sfIcon(name, size = 18) {
+  const s = `width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"`;
+  switch (name) {
+    case 'calendar':
+      return `<svg ${s}><rect x="3" y="4.5" width="18" height="16.5" rx="3"/><path d="M16 2.5v4M8 2.5v4M3 10h18"/></svg>`;
+    case 'pin':
+      return `<svg ${s}><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 1 1 13 0c0 5.4-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.4"/></svg>`;
+    case 'checklist':
+      return `<svg ${s}><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 9.5l1.5 1.5 3-3M8.5 15l1.5 1.5 3-3M14.5 9.5h2M14.5 15h2"/></svg>`;
+    case 'settings':
+      return `<svg ${s}><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>`;
+    case 'edit':
+      return `<svg ${s}><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+    case 'user':
+      return `<svg ${s}><circle cx="12" cy="8.5" r="3.5"/><path d="M5.5 19.5a6.5 6.5 0 0 1 13 0"/></svg>`;
+    case 'refresh':
+      return `<svg ${s}><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>`;
+    case 'share':
+      return `<svg ${s}><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 13v5a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-5"/></svg>`;
+    case 'search':
+      return `<svg ${s}><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`;
+    case 'plus':
+      return `<svg ${s} stroke-width="2.3"><path d="M12 5v14M5 12h14"/></svg>`;
+    default:
+      return '';
+  }
+}
 
 export function showToast(message, type = 'default') {
   const root = document.getElementById('toast-root');
@@ -58,49 +89,50 @@ export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {})
   return `
     <header class="top-header">
       <div class="header-inner">
-        <div class="header-row-main">
+        <div class="header-row-top">
           <div class="trip-title-wrap">
             <button type="button" class="trip-title-btn" data-action="open-meta-modal" title="여행 제목·날짜·공지 수정">
-              <h1 class="trip-title">${escapeHtml(title)}<span class="trip-edit-hint" aria-hidden="true"> ✏️</span></h1>
+              <h1 class="trip-title">${escapeHtml(title)}</h1>
+              <span class="trip-edit-chip" aria-hidden="true">${sfIcon('edit', 13)}</span>
             </button>
           </div>
-          <div class="header-meta-actions">
-            <div class="trip-subtitle">
-              <span>📅 ${escapeHtml(dateRange)}</span>
-            </div>
-            <div class="header-actions">
-              <button type="button" class="icon-btn user-pill" data-action="open-nickname-modal" title="내 별명 바꾸기">
-                <span>👤</span>
-                <span>${escapeHtml(userName)}</span>
+          <div class="header-actions">
+            <button type="button" class="icon-btn user-pill" data-action="open-nickname-modal" title="내 별명 바꾸기">
+              ${sfIcon('user', 15)}
+              <span>${escapeHtml(userName)}</span>
+            </button>
+            ${mode === 'remote' ? `
+              <button type="button" class="icon-btn icon-only" data-action="refresh-now" title="지금 새로고침" aria-label="새로고침">
+                ${sfIcon('refresh', 15)}
               </button>
-              ${mode === 'remote' ? `
-                <button type="button" class="icon-btn" data-action="refresh-now" title="지금 새로고침" aria-label="새로고침">
-                  🔄
-                </button>
-              ` : ''}
-              <button type="button" class="icon-btn primary-outline" data-action="copy-share-link" title="가족 공유 링크 복사">
-                <span>🔗</span>
-                <span>공유</span>
-              </button>
-            </div>
+            ` : ''}
+            <button type="button" class="icon-btn primary-tinted" data-action="copy-share-link" title="가족 공유 링크 복사">
+              ${sfIcon('share', 15)}
+              <span>공유</span>
+            </button>
           </div>
         </div>
 
-        <div class="status-row">
-          <span class="pill ${syncBadge.className}" data-testid="sync-status">
-            <span class="status-dot"></span>
-            ${escapeHtml(syncBadge.label)}
-          </span>
-          ${mode === 'remote' ? `
-            <span class="pill pill-presence" data-testid="presence-pill">
-              👥 현재 접속: ${escapeHtml(onlineList.join(', '))} (${onlineList.length}명)
+        <div class="header-row-sub">
+          <div class="trip-subtitle">
+            <span>${escapeHtml(dateRange)}</span>
+          </div>
+          <div class="status-row">
+            <span class="pill ${syncBadge.className}" data-testid="sync-status">
+              <span class="status-dot"></span>
+              ${escapeHtml(syncBadge.label)}
             </span>
-          ` : `
-            <span class="pill pill-presence">
-              ✨ 로그인 없이 바로 체험 중
-            </span>
-          `}
-          ${pinProtected ? `<span class="pill pill-sync-demo">🔒 가족 PIN 보호</span>` : ''}
+            ${mode === 'remote' ? `
+              <span class="pill pill-presence" data-testid="presence-pill" title="현재 접속: ${escapeHtml(onlineList.join(', '))}">
+                접속 ${onlineList.length}명
+              </span>
+            ` : `
+              <span class="pill pill-presence">
+                체험 모드
+              </span>
+            `}
+            ${pinProtected ? `<span class="pill pill-sync-demo">🔒 PIN 보호</span>` : ''}
+          </div>
         </div>
       </div>
     </header>
@@ -127,18 +159,20 @@ export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {})
     </div>
 
     <nav class="desktop-tabs" aria-label="주요 메뉴">
-      <button type="button" class="desktop-tab-btn ${ui.activeTab === 'schedule' ? 'active' : ''}" data-action="switch-tab" data-tab="schedule">
-        🗓️ 2박 3일 일정 <span class="tab-count">${scheduleCount}</span>
-      </button>
-      <button type="button" class="desktop-tab-btn ${ui.activeTab === 'restaurants' ? 'active' : ''}" data-action="switch-tab" data-tab="restaurants">
-        📍 장소 후보 & 투표 <span class="tab-count">${restCount}</span>
-      </button>
-      <button type="button" class="desktop-tab-btn ${ui.activeTab === 'checklist' ? 'active' : ''}" data-action="switch-tab" data-tab="checklist">
-        📝 메모 & 체크리스트 <span class="tab-count">${chkPending}</span>
-      </button>
-      <button type="button" class="desktop-tab-btn ${ui.activeTab === 'setup' ? 'active' : ''}" data-action="switch-tab" data-tab="setup">
-        ⚙️ 시트 연동 & 설정
-      </button>
+      <div class="desktop-tabs-track">
+        <button type="button" class="desktop-tab-btn ${ui.activeTab === 'schedule' ? 'active' : ''}" data-action="switch-tab" data-tab="schedule">
+          ${sfIcon('calendar', 16)} <span>일정</span> <span class="tab-count">${scheduleCount}</span>
+        </button>
+        <button type="button" class="desktop-tab-btn ${ui.activeTab === 'restaurants' ? 'active' : ''}" data-action="switch-tab" data-tab="restaurants">
+          ${sfIcon('pin', 16)} <span>장소</span> <span class="tab-count">${restCount}</span>
+        </button>
+        <button type="button" class="desktop-tab-btn ${ui.activeTab === 'checklist' ? 'active' : ''}" data-action="switch-tab" data-tab="checklist">
+          ${sfIcon('checklist', 16)} <span>메모</span> <span class="tab-count">${chkPending}</span>
+        </button>
+        <button type="button" class="desktop-tab-btn ${ui.activeTab === 'setup' ? 'active' : ''}" data-action="switch-tab" data-tab="setup">
+          ${sfIcon('settings', 16)} <span>설정</span>
+        </button>
+      </div>
     </nav>
 
     <main class="main-content">
@@ -150,31 +184,31 @@ export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {})
 
     ${ui.activeTab === 'schedule' ? `
       <button type="button" class="fab-btn" data-action="open-schedule-modal" data-day="${ui.dayFilter === 'all' ? 1 : ui.dayFilter}">
-        ＋ 일정 추가
+        ${sfIcon('plus', 17)} <span>일정 추가</span>
       </button>
     ` : ''}
     ${ui.activeTab === 'restaurants' ? `
       <button type="button" class="fab-btn" data-action="open-restaurant-modal">
-        ＋ 장소 추가
+        ${sfIcon('plus', 17)} <span>장소 추가</span>
       </button>
     ` : ''}
 
     <nav class="mobile-nav" aria-label="하단 메뉴">
       <button type="button" class="mobile-nav-btn ${ui.activeTab === 'schedule' ? 'active' : ''}" data-action="switch-tab" data-tab="schedule">
-        <span class="nav-icon">🗓️</span>
+        <span class="nav-icon">${sfIcon('calendar', 21)}</span>
         <span>일정</span>
       </button>
       <button type="button" class="mobile-nav-btn ${ui.activeTab === 'restaurants' ? 'active' : ''}" data-action="switch-tab" data-tab="restaurants">
-        <span class="nav-icon">📍</span>
+        <span class="nav-icon">${sfIcon('pin', 21)}</span>
         <span>장소</span>
       </button>
       <button type="button" class="mobile-nav-btn ${ui.activeTab === 'checklist' ? 'active' : ''}" data-action="switch-tab" data-tab="checklist">
-        <span class="nav-icon">📝</span>
-        <span>메모·체크</span>
+        <span class="nav-icon">${sfIcon('checklist', 21)}</span>
+        <span>메모</span>
       </button>
       <button type="button" class="mobile-nav-btn ${ui.activeTab === 'setup' ? 'active' : ''}" data-action="switch-tab" data-tab="setup">
-        <span class="nav-icon">⚙️</span>
-        <span>시트 연동</span>
+        <span class="nav-icon">${sfIcon('settings', 21)}</span>
+        <span>설정</span>
       </button>
     </nav>
   `;
@@ -182,21 +216,21 @@ export function renderApp(state, { codeGsText = '', codeGsLoaded = false } = {})
 
 function getSyncBadgeInfo(syncStatus, mode) {
   if (mode === 'demo') {
-    return { label: '체험 모드 (로컬 저장)', className: 'pill-sync-demo' };
+    return { label: '로컬 저장', className: 'pill-sync-demo' };
   }
   switch (syncStatus) {
     case 'saving':
-      return { label: '저장 중...', className: 'pill-sync-saving' };
+      return { label: '저장 중', className: 'pill-sync-saving' };
     case 'syncing':
-      return { label: '실시간 동기화 중', className: 'pill-sync-syncing' };
+      return { label: '동기화 중', className: 'pill-sync-syncing' };
     case 'synced':
-      return { label: '동기화 완료 · 실시간', className: 'pill-sync-synced' };
+      return { label: '실시간 동기화', className: 'pill-sync-synced' };
     case 'offline':
-      return { label: '오프라인 / 자동 재시도', className: 'pill-sync-offline' };
+      return { label: '오프라인', className: 'pill-sync-offline' };
     case 'error':
-      return { label: '연결 확인 필요', className: 'pill-sync-error' };
+      return { label: '연결 확인', className: 'pill-sync-error' };
     default:
-      return { label: '실시간 동기화 중', className: 'pill-sync-syncing' };
+      return { label: '동기화 중', className: 'pill-sync-syncing' };
   }
 }
 
@@ -240,18 +274,18 @@ function renderScheduleTab(state) {
 
   return `
     <div class="section-toolbar">
-      <div class="filter-pills" role="tablist" aria-label="일차 필터">
-        <button type="button" class="filter-pill ${ui.dayFilter === 'all' ? 'active' : ''}" data-action="filter-day" data-day="all">
+      <div class="segmented-control" role="tablist" aria-label="일차 필터">
+        <button type="button" class="segment-btn ${ui.dayFilter === 'all' ? 'active' : ''}" data-action="filter-day" data-day="all">
           전체 보기
         </button>
         ${[1, 2, 3].map((d) => `
-          <button type="button" class="filter-pill ${Number(ui.dayFilter) === d ? 'active' : ''}" data-action="filter-day" data-day="${d}">
+          <button type="button" class="segment-btn ${Number(ui.dayFilter) === d ? 'active' : ''}" data-action="filter-day" data-day="${d}">
             ${escapeHtml(formatDayLabel(startDate, d))}
           </button>
         `).join('')}
       </div>
       <button type="button" class="btn btn-primary btn-sm desktop-only-btn" data-action="open-schedule-modal" data-day="${ui.dayFilter === 'all' ? 1 : ui.dayFilter}">
-        ＋ 일정 추가
+        ${sfIcon('plus', 15)} 일정 추가
       </button>
     </div>
 
@@ -414,17 +448,18 @@ function renderRestaurantsTab(state) {
         }).join('')}
       </div>
       <button type="button" class="btn btn-primary btn-sm desktop-only-btn" data-action="open-restaurant-modal">
-        ＋ 장소 추가
+        ${sfIcon('plus', 15)} 장소 추가
       </button>
     </div>
 
     <div class="places-controls-row">
       <div class="place-search-wrap">
+        <span class="search-field-icon">${sfIcon('search', 15)}</span>
         <input
           type="search"
           class="place-search-input"
           data-action-input="place-search"
-          placeholder="🔍 장소 이름·메뉴·주소 검색 (${allPlaces.length}곳 중 ${scheduledTotal}곳 일정 반영)"
+          placeholder="장소 이름·메뉴·주소 검색 (${allPlaces.length}곳 중 ${scheduledTotal}곳 반영)"
           value="${escapeHtml(ui.placeSearch || '')}"
           autocomplete="off"
         >
@@ -432,21 +467,23 @@ function renderRestaurantsTab(state) {
       <div class="places-sort-group">
         <button
           type="button"
-          class="btn btn-sm ${ui.onlyUnscheduled ? 'btn-accent' : 'btn-secondary'}"
+          class="btn btn-sm ${ui.onlyUnscheduled ? 'btn-tinted-active' : 'btn-secondary'}"
           data-action="toggle-unscheduled-only"
           title="아직 일정에 넣지 않은 장소만 보기"
         >
           ${ui.onlyUnscheduled ? '✓ 미반영만' : '미반영만'}
         </button>
-        <button type="button" class="btn btn-sm ${ui.restaurantSort === 'votes' ? 'btn-primary' : 'btn-secondary'}" data-action="sort-restaurants" data-sort="votes">
-          🔥 인기순
-        </button>
-        <button type="button" class="btn btn-sm ${ui.restaurantSort === 'category' ? 'btn-primary' : 'btn-secondary'}" data-action="sort-restaurants" data-sort="category">
-          📂 분류순
-        </button>
-        <button type="button" class="btn btn-sm ${ui.restaurantSort === 'latest' ? 'btn-primary' : 'btn-secondary'}" data-action="sort-restaurants" data-sort="latest">
-          🕒 최신순
-        </button>
+        <div class="segmented-control segmented-compact" role="tablist" aria-label="장소 정렬">
+          <button type="button" class="segment-btn ${ui.restaurantSort === 'votes' ? 'active' : ''}" data-action="sort-restaurants" data-sort="votes">
+            인기순
+          </button>
+          <button type="button" class="segment-btn ${ui.restaurantSort === 'category' ? 'active' : ''}" data-action="sort-restaurants" data-sort="category">
+            분류순
+          </button>
+          <button type="button" class="segment-btn ${ui.restaurantSort === 'latest' ? 'active' : ''}" data-action="sort-restaurants" data-sort="latest">
+            최신순
+          </button>
+        </div>
       </div>
     </div>
 
@@ -661,7 +698,7 @@ function renderSetupTab(state, { codeGsText, codeGsLoaded }) {
       <section class="setup-card">
         <h2>🔗 구글 시트 실시간 연결</h2>
         <p class="setup-desc">
-          구글 시트를 한 번만 연결하면 <strong>로그인 없이 링크 하나로</strong> 가족 4명이 동시에 일정·식당·체크리스트를 편집할 수 있어요.
+          구글 시트를 한 번만 연결하면 <strong>로그인 없이 링크 하나로</strong> 가족 4명이 동시에 일정·장소·체크리스트를 편집할 수 있어요.
         </p>
 
         ${mode === 'remote' && isDefaultSheet ? `
@@ -863,17 +900,18 @@ export function renderScheduleModal(item = null, defaultDay = 1) {
 
           <div class="map-paste-card">
             <div class="map-paste-head">
-              <span class="map-paste-title">📋 네이버·카카오 지도 공유 문구 붙여넣기</span>
-              <button type="button" class="btn btn-sm btn-secondary" data-action="paste-map-clipboard">
-                클립보드 붙여넣기
+              <span class="map-paste-title">✨ 지도 공유 붙여넣기</span>
+              <button type="button" class="btn btn-sm btn-tinted" data-action="paste-map-clipboard">
+                📋 클립보드 붙여넣기
               </button>
             </div>
             <textarea
               class="map-paste-input"
               rows="2"
               data-map-paste-box="1"
-              placeholder="[네이버지도] 장소·주소·링크를 통째로 붙여넣으면 아래 칸에 자동 입력돼요!"
+              placeholder="네이버·카카오지도에서 복사한 내용을 붙여넣으세요"
             ></textarea>
+            <div class="map-paste-preview" data-map-paste-preview="1" aria-live="polite"></div>
             <div class="map-paste-status" data-map-paste-status="1" aria-live="polite"></div>
           </div>
 
@@ -907,7 +945,7 @@ export function renderScheduleModal(item = null, defaultDay = 1) {
   `;
 }
 
-export function renderRestaurantModal(item = null, defaultSlot = 'place_food') {
+export function renderRestaurantModal(item = null, defaultSlot = 'place_food', { autoAdd = false } = {}) {
   const isEdit = Boolean(item && item.id);
   const data = item || {
     slot: defaultSlot === 'all' ? 'place_food' : defaultSlot,
@@ -923,9 +961,9 @@ export function renderRestaurantModal(item = null, defaultSlot = 'place_food') {
 
   return `
     <div class="modal-backdrop" data-modal-backdrop="1">
-      <div class="modal-panel" role="dialog" aria-modal="true" aria-label="${isEdit ? '장소 정보 수정' : '새 장소 추가'}">
+      <div class="modal-panel" role="dialog" aria-modal="true" aria-label="${isEdit ? '장소 정보 수정' : '장소 추가'}">
         <div class="modal-header">
-          <h2 class="modal-title">${isEdit ? '📍 장소 정보 수정' : '📍 새 장소 추가'}</h2>
+          <h2 class="modal-title">${isEdit ? '장소 정보 수정' : '장소 추가'}</h2>
           <button type="button" class="modal-close" data-action="close-modal" aria-label="닫기">✕</button>
         </div>
         <form data-form="save-restaurant">
@@ -934,18 +972,33 @@ export function renderRestaurantModal(item = null, defaultSlot = 'place_food') {
 
           <div class="map-paste-card">
             <div class="map-paste-head">
-              <span class="map-paste-title">📋 네이버·카카오 지도 공유 문구 붙여넣기</span>
-              <button type="button" class="btn btn-sm btn-secondary" data-action="paste-map-clipboard">
-                클립보드 붙여넣기
+              <span class="map-paste-title">✨ 지도 공유 붙여넣기</span>
+              <button type="button" class="btn btn-sm btn-tinted" data-action="paste-map-clipboard">
+                📋 클립보드 붙여넣기
               </button>
             </div>
             <textarea
               class="map-paste-input"
               rows="2"
               data-map-paste-box="1"
-              placeholder="[네이버지도] 장소·주소·링크를 통째로 붙여넣으면 아래 칸에 자동 입력돼요!"
+              placeholder="네이버·카카오지도에서 복사한 내용을 붙여넣으세요"
             ></textarea>
+            ${!isEdit ? `
+              <div class="map-paste-options">
+                <label class="ios-switch-row">
+                  <input type="checkbox" class="ios-switch-input" data-map-auto-add="1" ${autoAdd ? 'checked' : ''}>
+                  <span class="ios-switch-track" aria-hidden="true"></span>
+                  <span class="ios-switch-label">붙여넣으면 바로 추가</span>
+                </label>
+              </div>
+            ` : ''}
+            <div class="map-paste-preview" data-map-paste-preview="1" aria-live="polite"></div>
             <div class="map-paste-status" data-map-paste-status="1" aria-live="polite"></div>
+            ${!isEdit ? `
+              <button type="button" class="btn btn-primary map-quick-submit-btn" data-action="quick-submit-pasted-place" hidden>
+                ✨ 붙여넣은 장소 바로 추가
+              </button>
+            ` : ''}
           </div>
 
           <div class="form-group">
@@ -1022,7 +1075,7 @@ export function renderRestaurantModal(item = null, defaultSlot = 'place_food') {
             ` : '<span></span>'}
             <div class="modal-footer-right">
               <button type="button" class="btn btn-secondary" data-action="close-modal">취소</button>
-              <button type="submit" class="btn btn-primary">저장</button>
+              <button type="submit" class="btn btn-primary">${isEdit ? '저장' : '장소 추가'}</button>
             </div>
           </div>
         </form>
@@ -1155,7 +1208,7 @@ export function renderMetaModal(meta) {
           </div>
           <div class="form-group">
             <label class="form-label" for="meta-notice">상단 가족 공지 <span class="opt">선택</span></label>
-            <textarea id="meta-notice" name="notice" class="form-textarea" placeholder="예: 출발 전날까지 식당 투표 마감!" maxlength="500">${escapeHtml(meta.notice || '')}</textarea>
+            <textarea id="meta-notice" name="notice" class="form-textarea" placeholder="예: 출발 전날까지 장소 투표 마감!" maxlength="500">${escapeHtml(meta.notice || '')}</textarea>
           </div>
           <div class="modal-footer">
             <span></span>

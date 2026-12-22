@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   buildShareLink,
@@ -8,6 +9,7 @@ import {
   escapeHtml,
   extractFirstUrl,
   parseMapShareText,
+  inferPlaceCategory,
   mergeAddressIntoMemo,
   STORAGE_KEYS
 } from '../src/share.js';
@@ -26,6 +28,7 @@ import {
 } from '../src/constants.js';
 import { AppsScriptClient } from '../src/api.js';
 import { TripStore } from '../src/store.js';
+import { renderApp, renderRestaurantModal } from '../src/ui.js';
 
 test('가족 공유 링크: 기본 시트는 짧은 주소 반환, 커스텀 시트는 #api=... 인코딩(PIN 미포함)', () => {
   const customApiUrl = 'https://script.google.com/macros/s/AKfycbx12345/exec';
@@ -282,6 +285,77 @@ test('TripStore: 체험 모드(defaultApiUrl 비활성)에서 빈 초기 상태 
   assert.equal(chkDone.ok, true);
   assert.equal(chkDone.item.checked, true);
   assert.equal(chkDone.item.checkedBy, '가족');
+
+  store.stopPolling();
+});
+
+test('장소 분류 자동 추론(inferPlaceCategory): 카페·숙소·관광·식당·기타 키워드 정확 매핑', () => {
+  // 카페·간식
+  assert.equal(inferPlaceCategory('올리브 베이커리 카페', '경북 경주시'), 'place_cafe');
+  assert.equal(inferPlaceCategory('경주 십원빵 본점'), 'place_cafe');
+  assert.equal(inferPlaceCategory('황남빵'), 'place_cafe');
+  assert.equal(inferPlaceCategory('스타벅스 경주대릉원점'), 'place_cafe');
+  assert.equal(inferPlaceCategory('블루보틀 커피'), 'place_cafe');
+
+  // 숙소
+  assert.equal(inferPlaceCategory('소노캄 경주', '경북 경주시 보문로 402-12'), 'place_stay');
+  assert.equal(inferPlaceCategory('라한셀렉트 경주 호텔'), 'place_stay');
+  assert.equal(inferPlaceCategory('경주 한옥 스테이'), 'place_stay');
+  assert.equal(inferPlaceCategory('바다뷰 펜션'), 'place_stay');
+
+  // 관광·여행
+  assert.equal(inferPlaceCategory('황리단길 공영주차장', '경북 경주시 사정동 175-2'), 'place_tour');
+  assert.equal(inferPlaceCategory('불국사'), 'place_tour');
+  assert.equal(inferPlaceCategory('월정교'), 'place_tour');
+  assert.equal(inferPlaceCategory('첨성대'), 'place_tour');
+  assert.equal(inferPlaceCategory('천마총'), 'place_tour');
+  assert.equal(inferPlaceCategory('동궁과 월지'), 'place_tour');
+  assert.equal(inferPlaceCategory('국립경주박물관'), 'place_tour');
+  assert.equal(inferPlaceCategory('감포항 전망대'), 'place_tour');
+  assert.equal(inferPlaceCategory('경주엑스포대공원'), 'place_tour');
+
+  // 식당 (지점명에 황리단길 등 관광명이 섞여도 식당 우선 인식)
+  assert.equal(inferPlaceCategory('교동집밥 경주황리단길본점', '경북 경주시 포석로 1050'), 'place_food');
+  assert.equal(inferPlaceCategory('보문갈비'), 'place_food');
+  assert.equal(inferPlaceCategory('교리김밥 본점'), 'place_food');
+  assert.equal(inferPlaceCategory('료미 카츠'), 'place_food');
+  assert.equal(inferPlaceCategory('진미옥'), 'place_food');
+  assert.equal(inferPlaceCategory('경주국밥'), 'place_food');
+  assert.equal(inferPlaceCategory('할매국수 맛집'), 'place_food');
+
+  // 기타 (도로명 주소의 '공원로' 등에 의한 오분류 방지 포함)
+  assert.equal(inferPlaceCategory('경주 중앙우체국', '경북 경주시 보문공원로 12'), 'place_etc');
+  assert.equal(inferPlaceCategory(''), 'place_etc');
+});
+
+test('UI 라벨 일관성 및 Smart Paste 모달 마크업 검증: 장소 용어 통일 & 식당 투표 문구 제거', () => {
+  const store = new TripStore({ defaultApiUrl: '' });
+  store.setUI({ activeTab: 'restaurants' });
+  const appHtml = renderApp(store.state);
+
+  assert.ok(!appHtml.includes('식당 투표'), '앱 HTML에 오래된 "식당 투표" 문구가 없어야 함');
+  assert.ok(!appHtml.includes('식당 추가'), '앱 HTML에 오래된 "식당 추가" 문구가 없어야 함');
+  assert.match(appHtml, /장소 추가/);
+  assert.match(appHtml, /<span>장소<\/span>/);
+  assert.match(appHtml, /<span>일정<\/span>/);
+  assert.match(appHtml, /<span>메모<\/span>/);
+  assert.match(appHtml, /<span>설정<\/span>/);
+
+  const modalHtml = renderRestaurantModal(null, 'all', { autoAdd: false });
+  assert.ok(!modalHtml.includes('식당 추가'), '모달에 "식당 추가" 문구가 없어야 함');
+  assert.ok(!modalHtml.includes('식당 투표'), '모달에 "식당 투표" 문구가 없어야 함');
+  assert.match(modalHtml, /<h2 class="modal-title">장소 추가<\/h2>/);
+  assert.match(modalHtml, /네이버·카카오지도에서 복사한 내용을 붙여넣으세요/);
+  assert.match(modalHtml, /클립보드 붙여넣기/);
+  assert.match(modalHtml, /붙여넣으면 바로 추가/);
+  assert.match(modalHtml, /붙여넣은 장소 바로 추가/);
+  assert.match(modalHtml, /<button type="submit" class="btn btn-primary">장소 추가<\/button>/);
+
+  const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.ok(!indexHtml.includes('식당 투표'), 'index.html에 "식당 투표" 문구가 없어야 함');
+  assert.match(indexHtml, /styles\.css\?v=6/);
+  assert.match(indexHtml, /src\/main\.js\?v=6/);
+  assert.match(indexHtml, /theme-color" content="#F2F2F7"/);
 
   store.stopPolling();
 });

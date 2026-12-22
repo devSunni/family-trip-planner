@@ -4,8 +4,8 @@
  * 2) LocalDemoClient — 시트 미연결 시 로컬 체험 모드 (localStorage 기반, 동일한 API 계약)
  */
 
-import { createInitialData, getSlotMeta, DEFAULT_USER_NAME, normalizeTime, normalizeDate } from './constants.js?v=5';
-import { STORAGE_KEYS, extractFirstUrl } from './share.js?v=5';
+import { createInitialData, getSlotMeta, DEFAULT_USER_NAME, normalizeTime, normalizeDate } from './constants.js?v=6';
+import { STORAGE_KEYS, extractFirstUrl } from './share.js?v=6';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
