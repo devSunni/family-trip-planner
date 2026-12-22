@@ -8,7 +8,7 @@ export const DEFAULT_USER_NAME = '가족';
  * 추후 가족 공용 Google Apps Script 웹 앱 URL(/exec)이 확정되면 여기에 입력해 두면
  * 별도 설정이나 해시(#api=...) 없이도 모든 가족이 바로 공용 시트에 자동 연결됩니다.
  */
-export const DEFAULT_API_URL = '';
+export const DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbzGg_DWhj-eK_NORDbk58CLrlhjQoMq-9bDKQggdCJSmsnAx70g7WxNbupvbSCmfgdaoQ/exec';
 
 export const QUICK_NICKNAMES = ['아빠', '엄마', '우리집', '큰집', '작은집', '민수네', '지영네'];
 

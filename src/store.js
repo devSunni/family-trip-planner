@@ -2,9 +2,9 @@
  * 중앙 상태 스토어 + 5초 실시간 폴링 + 낙관적 UI(Optimistic Updates) + 충돌 처리
  */
 
-import { AppsScriptClient, LocalDemoClient } from './api.js?v=2';
-import { DEFAULT_USER_NAME, DEFAULT_API_URL } from './constants.js?v=2';
-import { STORAGE_KEYS, parseShareHash, isValidAppsScriptUrl } from './share.js?v=2';
+import { AppsScriptClient, LocalDemoClient } from './api.js?v=3';
+import { DEFAULT_USER_NAME, DEFAULT_API_URL } from './constants.js?v=3';
+import { STORAGE_KEYS, parseShareHash, isValidAppsScriptUrl } from './share.js?v=3';
 
 export const POLL_INTERVAL_MS = 5000;
 
@@ -20,6 +20,7 @@ export class TripStore {
 
     const storedUrl = this.storage.getItem(STORAGE_KEYS.API_URL) || '';
     const fallbackUrl = isValidAppsScriptUrl(defaultApiUrl) ? defaultApiUrl.trim() : '';
+    this.defaultApiUrl = fallbackUrl;
     const savedUrl = storedUrl || fallbackUrl;
     const savedName = this.storage.getItem(STORAGE_KEYS.USER_NAME) || '';
     const userPicked = this.storage.getItem(STORAGE_KEYS.USER_PICKED) === '1';
@@ -28,6 +29,8 @@ export class TripStore {
     this.state = {
       mode: savedUrl ? 'remote' : 'demo',
       apiUrl: savedUrl,
+      defaultApiUrl: fallbackUrl,
+      isDefaultSheet: Boolean(savedUrl && fallbackUrl && savedUrl === fallbackUrl),
       pin: savedPin,
       pinProtected: false,
       pinRequired: false,
@@ -124,6 +127,7 @@ export class TripStore {
     if (sharedApi !== this.state.apiUrl || this.state.mode !== 'remote') {
       this.state.apiUrl = sharedApi;
       this.state.mode = 'remote';
+      this.state.isDefaultSheet = Boolean(this.defaultApiUrl && sharedApi === this.defaultApiUrl);
       this.state.rev = null;
       this.state.pinRequired = false;
       this.state.pinError = '';
@@ -179,6 +183,7 @@ export class TripStore {
       this.remoteClient = testClient;
       this.state.apiUrl = cleanUrl;
       this.state.mode = 'remote';
+      this.state.isDefaultSheet = Boolean(this.defaultApiUrl && cleanUrl === this.defaultApiUrl);
       this.state.pin = cleanPin;
       this.state.pinRequired = false;
       this.state.pinError = '';
@@ -211,6 +216,7 @@ export class TripStore {
     this.remoteClient = null;
     this.state.mode = 'demo';
     this.state.apiUrl = '';
+    this.state.isDefaultSheet = false;
     this.state.pin = '';
     this.state.pinProtected = false;
     this.state.pinRequired = false;
@@ -221,6 +227,13 @@ export class TripStore {
     this.storage.removeItem(STORAGE_KEYS.PIN);
     this.emit();
     return this.syncNow({ forceFull: true });
+  }
+
+  restoreDefaultSheet() {
+    if (!this.defaultApiUrl) {
+      return Promise.resolve({ ok: false, message: '기본 공유 시트 주소가 설정되어 있지 않습니다.' });
+    }
+    return this.connectRemote(this.defaultApiUrl, '');
   }
 
   resetDemoData() {

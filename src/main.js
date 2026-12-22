@@ -2,8 +2,9 @@
  * 앱 진입점 (부트스트랩, 이벤트 위임, 가시성 기반 실시간 동기화, Code.gs 로드 & 복사)
  */
 
-import { TripStore } from './store.js?v=2';
-import { buildShareLink, isValidAppsScriptUrl } from './share.js?v=2';
+import { TripStore } from './store.js?v=3';
+import { DEFAULT_API_URL } from './constants.js?v=3';
+import { buildShareLink, isValidAppsScriptUrl } from './share.js?v=3';
 import {
   renderApp,
   renderScheduleModal,
@@ -15,7 +16,7 @@ import {
   renderConflictModal,
   renderPinPromptModal,
   showToast
-} from './ui.js?v=2';
+} from './ui.js?v=3';
 
 const store = new TripStore();
 const appRoot = document.getElementById('app');
@@ -201,10 +202,8 @@ document.addEventListener('click', async (event) => {
     }
 
     case 'copy-share-link': {
-      const url = store.state.apiUrl
-        ? buildShareLink(window.location.href, store.state.apiUrl)
-        : window.location.href.split('#')[0];
-      const msg = store.state.apiUrl
+      const url = buildShareLink(window.location.href, store.state.apiUrl, store.state.defaultApiUrl || DEFAULT_API_URL);
+      const msg = store.state.mode === 'remote'
         ? '가족 공유 링크를 복사했어요! 카톡방에 붙여넣으면 로그인 없이 바로 함께 편집돼요.'
         : '현재 앱 주소를 복사했어요! (실시간 공유는 시트 연동 후 가능)';
       await copyToClipboard(url, msg);
@@ -323,6 +322,22 @@ document.addEventListener('click', async (event) => {
     case 'copy-code-gs': {
       const text = await loadCodeGsSource();
       await copyToClipboard(text, 'Code.gs 전체 코드를 복사했어요! Apps Script 편집기에 붙여넣어 주세요.');
+      break;
+    }
+
+    case 'restore-default-sheet': {
+      showToast('기본 공유 시트에 연결 중...', 'default');
+      const res = await store.restoreDefaultSheet();
+      if (res?.ok) {
+        if (window.location.hash.includes('api=')) {
+          history.replaceState(null, '', window.location.pathname + window.location.search);
+        }
+        showToast('기본 공유 시트로 복원했어요!', 'success');
+      } else if (res?.pinRequired) {
+        openModal(renderPinPromptModal(res.message));
+      } else {
+        showToast(res?.message || '기본 시트 연결에 실패했어요.', 'error');
+      }
       break;
     }
 
@@ -557,8 +572,13 @@ document.addEventListener('submit', async (event) => {
       showToast('구글 시트 연결 테스트 중...', 'default');
       const res = await store.connectRemote(apiUrl, pin);
       if (res?.ok) {
-        const shareHash = `#api=${encodeURIComponent(apiUrl)}`;
-        history.replaceState(null, '', window.location.pathname + window.location.search + shareHash);
+        const isDefault = Boolean(store.state.defaultApiUrl && apiUrl === store.state.defaultApiUrl);
+        if (isDefault) {
+          history.replaceState(null, '', window.location.pathname + window.location.search);
+        } else {
+          const shareHash = `#api=${encodeURIComponent(apiUrl)}`;
+          history.replaceState(null, '', window.location.pathname + window.location.search + shareHash);
+        }
         showToast('구글 시트 연결 완료! 이제 가족과 실시간 동기화됩니다.', 'success');
         store.setUI({ activeTab: 'schedule' });
       } else if (res?.pinRequired) {

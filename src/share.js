@@ -38,13 +38,17 @@ export function isOfficialAppsScriptHost(url) {
 }
 
 /**
- * 가족 공유 링크 생성: 현재 페이지 origin+pathname + #api=<encodedUrl>
- * PIN은 절대 링크에 포함하지 않음.
+ * 가족 공유 링크 생성:
+ * - 현재 연결된 시트가 기본 공유 시트(defaultApiUrl)와 같으면 카톡 공유용 짧은 기본 주소 반환
+ * - 다른 커스텀 시트 URL에 연결된 경우에만 #api=<encodedUrl> 포함
+ * - PIN은 절대 링크에 포함하지 않음.
  */
-export function buildShareLink(pageUrl, apiUrl) {
-  const cleanApi = String(apiUrl || '').trim();
-  if (!cleanApi) return '';
+export function buildShareLink(pageUrl, apiUrl, defaultApiUrl = '') {
   const base = String(pageUrl || '').split('#')[0].split('?')[0];
+  const cleanApi = String(apiUrl || '').trim();
+  const cleanDefault = String(defaultApiUrl || '').trim();
+  if (!cleanApi) return base;
+  if (cleanDefault && cleanApi === cleanDefault) return base;
   return `${base}#api=${encodeURIComponent(cleanApi)}`;
 }
 

@@ -19,19 +19,27 @@ import {
 import { AppsScriptClient } from '../src/api.js';
 import { TripStore } from '../src/store.js';
 
-test('가족 공유 링크: #api=... 인코딩/디코딩 및 PIN 미포함 보장', () => {
-  const apiUrl = 'https://script.google.com/macros/s/AKfycbx12345/exec';
-  const link = buildShareLink('https://devsunni.github.io/family-trip-planner/?foo=bar#old', apiUrl);
+test('가족 공유 링크: 기본 시트는 짧은 주소 반환, 커스텀 시트는 #api=... 인코딩(PIN 미포함)', () => {
+  const customApiUrl = 'https://script.google.com/macros/s/AKfycbx12345/exec';
+  const page = 'https://devsunni.github.io/family-trip-planner/?foo=bar#old';
+
+  // 기본 시트와 같으면 깔끔한 짧은 주소 반환
+  const shortLink = buildShareLink(page, DEFAULT_API_URL, DEFAULT_API_URL);
+  assert.equal(shortLink, 'https://devsunni.github.io/family-trip-planner/');
+  assert.ok(!shortLink.includes('#api='));
+
+  // 커스텀 시트는 #api=... 포함
+  const link = buildShareLink(page, customApiUrl, DEFAULT_API_URL);
   assert.equal(
     link,
-    `https://devsunni.github.io/family-trip-planner/#api=${encodeURIComponent(apiUrl)}`
+    `https://devsunni.github.io/family-trip-planner/#api=${encodeURIComponent(customApiUrl)}`
   );
   assert.ok(!link.includes('pin='));
 
   const hash = link.slice(link.indexOf('#'));
-  assert.equal(parseShareHash(hash), apiUrl);
+  assert.equal(parseShareHash(hash), customApiUrl);
   assert.equal(parseShareHash('#invalid=1'), null);
-  assert.equal(isValidAppsScriptUrl(apiUrl), true);
+  assert.equal(isValidAppsScriptUrl(customApiUrl), true);
   assert.equal(isValidAppsScriptUrl('javascript:alert(1)'), false);
 });
 
@@ -101,26 +109,28 @@ test('AppsScriptClient: 배포 권한 오류(구글 로그인 HTML 반환) 시 �
   assert.match(res.message, /모든 사용자/);
 });
 
-test('초기 상태는 일정·식당·메모가 모두 비어 있고 스토리지 키 버전(v2)과 DEFAULT_API_URL 자리가 준비됨', async () => {
+test('초기 상태는 일정·식당·메모가 모두 비어 있고 기본 시트(DEFAULT_API_URL)에 자동 연결됨', async () => {
   assert.equal(STORAGE_KEYS.DEMO_DATA, 'ftp_demo_data_v2');
-  assert.equal(typeof DEFAULT_API_URL, 'string');
+  assert.equal(
+    DEFAULT_API_URL,
+    'https://script.google.com/macros/s/AKfycbzGg_DWhj-eK_NORDbk58CLrlhjQoMq-9bDKQggdCJSmsnAx70g7WxNbupvbSCmfgdaoQ/exec'
+  );
 
   const initial = createInitialData();
   assert.deepEqual(initial.schedule, []);
   assert.deepEqual(initial.restaurants, []);
   assert.deepEqual(initial.checklist, []);
 
-  // defaultApiUrl이 설정되어 있으면 별도 해시 없이도 자동으로 remote 모드 시작
-  const remoteStore = new TripStore({
-    defaultApiUrl: 'https://script.google.com/macros/s/configured-sheet/exec'
-  });
-  assert.equal(remoteStore.state.mode, 'remote');
-  assert.equal(remoteStore.state.apiUrl, 'https://script.google.com/macros/s/configured-sheet/exec');
-  remoteStore.stopPolling();
+  // 빈 localStorage + 해시 없음 -> 기본 공유 시트로 자동 remote 모드 시작
+  const autoStore = new TripStore();
+  assert.equal(autoStore.state.mode, 'remote');
+  assert.equal(autoStore.state.apiUrl, DEFAULT_API_URL);
+  assert.equal(autoStore.state.isDefaultSheet, true);
+  autoStore.stopPolling();
 });
 
-test('TripStore: 빈 초기 상태에서 무로그인 즉시 편집(일정 추가·상태 토글·투표·일정 확정 반영·체크리스트)', async () => {
-  const store = new TripStore();
+test('TripStore: 체험 모드(defaultApiUrl 비활성)에서 빈 초기 상태 무로그인 즉시 편집', async () => {
+  const store = new TripStore({ defaultApiUrl: '' });
   await store.init('');
 
   assert.equal(store.state.mode, 'demo');

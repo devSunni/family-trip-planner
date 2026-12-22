@@ -3,6 +3,7 @@
  */
 
 import {
+  DEFAULT_API_URL,
   SCHEDULE_CATEGORIES,
   MEAL_SLOTS,
   RESTAURANT_TAG_PRESETS,
@@ -16,8 +17,8 @@ import {
   formatTripDateRange,
   buildNaverMapUrl,
   buildKakaoMapUrl
-} from './constants.js?v=2';
-import { escapeHtml, buildShareLink } from './share.js?v=2';
+} from './constants.js?v=3';
+import { escapeHtml, buildShareLink } from './share.js?v=3';
 
 export function showToast(message, type = 'default') {
   const root = document.getElementById('toast-root');
@@ -552,9 +553,10 @@ function renderChecklistTab(state) {
  * =========================== */
 
 function renderSetupTab(state, { codeGsText, codeGsLoaded }) {
-  const { mode, apiUrl, pin, pinProtected, errorMessage } = state;
+  const { mode, apiUrl, defaultApiUrl, isDefaultSheet, pin, pinProtected, errorMessage } = state;
   const pageUrl = typeof window !== 'undefined' ? window.location.href : '';
-  const shareUrl = apiUrl ? buildShareLink(pageUrl, apiUrl) : '';
+  const effectiveDefault = defaultApiUrl !== undefined ? defaultApiUrl : DEFAULT_API_URL;
+  const shareUrl = buildShareLink(pageUrl, apiUrl, effectiveDefault);
 
   return `
     <div class="setup-grid">
@@ -563,6 +565,16 @@ function renderSetupTab(state, { codeGsText, codeGsLoaded }) {
         <p class="setup-desc">
           구글 시트를 한 번만 연결하면 <strong>로그인 없이 링크 하나로</strong> 가족 4명이 동시에 일정·식당·체크리스트를 편집할 수 있어요.
         </p>
+
+        ${mode === 'remote' && isDefaultSheet ? `
+          <div class="highlight-box" style="background:#E5F5F3;border-color:#5EEAD4;color:#115E59;">
+            ✅ <strong>기본 공유 시트에 자동 연결됨</strong> — 별도 설정 없이 기본 주소만으로 모든 가족이 실시간 공유·편집 중입니다.
+          </div>
+        ` : mode === 'remote' ? `
+          <div class="highlight-box" style="background:#EEF2FF;border-color:#A5B4FC;color:#3730A3;">
+            🔗 <strong>커스텀 구글 시트에 연결됨</strong> — 다른 가족에게는 아래 <code>#api=...</code> 공유 링크를 전달하세요.
+          </div>
+        ` : ''}
 
         ${errorMessage ? `
           <div class="highlight-box" style="background:#FEE2E2;border-color:#FCA5A5;color:#991B1B;">
@@ -603,6 +615,9 @@ function renderSetupTab(state, { codeGsText, codeGsLoaded }) {
 
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="submit" class="btn btn-primary">연결 테스트 & 저장</button>
+            ${effectiveDefault && (!isDefaultSheet || mode !== 'remote') ? `
+              <button type="button" class="btn btn-accent" data-action="restore-default-sheet">기본 공유 시트로 복원</button>
+            ` : ''}
             ${mode === 'remote' ? `
               <button type="button" class="btn btn-secondary" data-action="disconnect-sheet">체험 모드로 전환</button>
             ` : `
@@ -615,9 +630,11 @@ function renderSetupTab(state, { codeGsText, codeGsLoaded }) {
 
         <h2>👨‍👩‍👧‍👦 가족 공유 링크 (카톡방에 바로 공유)</h2>
         <p class="setup-desc">
-          ${mode === 'remote'
-            ? '이 링크를 가족 단톡방에 올리면 다른 가족은 설정이나 구글 로그인 없이 바로 함께 편집할 수 있어요!'
-            : '먼저 위에서 구글 시트 웹 앱 URL을 연결하면 자동 연결 공유 링크가 생성됩니다.'}
+          ${mode === 'remote' && isDefaultSheet
+            ? '기본 공유 시트가 연결되어 있어 깔끔한 짧은 주소만 카톡방에 공유하면 모든 가족이 로그인 없이 바로 함께 편집할 수 있어요!'
+            : mode === 'remote'
+              ? '이 링크를 가족 단톡방에 올리면 다른 가족은 설정이나 구글 로그인 없이 바로 함께 편집할 수 있어요!'
+              : '먼저 위에서 구글 시트 웹 앱 URL을 연결하면 자동 연결 공유 링크가 생성됩니다.'}
           ${pinProtected ? '<br>🔒 보안상 링크에는 PIN이 포함되지 않으며, 접속 시 PIN만 한 번 입력합니다.' : ''}
         </p>
 
