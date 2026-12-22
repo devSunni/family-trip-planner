@@ -337,9 +337,9 @@ document.addEventListener('click', async (event) => {
     }
 
     case 'reset-demo': {
-      if (!confirm('체험 데이터를 처음 샘플로 되돌릴까요?')) return;
+      if (!confirm('이 기기에 저장된 로컬 일정·식당·메모를 모두 비울까요?')) return;
       store.resetDemoData();
-      showToast('샘플 여행 데이터로 초기화했어요!', 'success');
+      showToast('모든 로컬 데이터를 깔끔하게 비웠어요!', 'success');
       break;
     }
 

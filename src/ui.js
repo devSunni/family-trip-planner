@@ -270,10 +270,10 @@ function renderDayColumn(day, startDate, allSchedule) {
       ${items.length === 0 ? `
         <div class="empty-state">
           <div class="empty-state-icon">🗓️</div>
-          <div>아직 등록된 일정이 없어요.</div>
-          <div style="margin-top:8px;">
+          <div>아직 등록된 일정이 없어요 — '+ 일정 추가'로 첫 일정을 적어보세요!</div>
+          <div style="margin-top:10px;">
             <button type="button" class="btn btn-sm btn-primary" data-action="open-schedule-modal" data-day="${day}">
-              시간·제목만 적어 바로 추가
+              ＋ 첫 일정 추가
             </button>
           </div>
         </div>
@@ -367,10 +367,10 @@ function renderRestaurantsTab(state) {
     ${list.length === 0 ? `
       <div class="empty-state">
         <div class="empty-state-icon">🍽️</div>
-        <div>등록된 식당 후보가 아직 없어요.</div>
-        <div style="margin-top:8px;">
+        <div>아직 등록된 식당 후보가 없어요 — '+ 식당 추가'로 첫 후보를 올려보세요!</div>
+        <div style="margin-top:10px;">
           <button type="button" class="btn btn-primary btn-sm" data-action="open-restaurant-modal">
-            식당 이름만 적어 바로 후보 올리기
+            ＋ 첫 식당 후보 올리기
           </button>
         </div>
       </div>
@@ -504,7 +504,7 @@ function renderChecklistTab(state) {
     ${sorted.length === 0 ? `
       <div class="empty-state">
         <div class="empty-state-icon">📝</div>
-        <div>등록된 메모나 체크리스트가 없어요. 위 입력칸에서 바로 추가해 보세요!</div>
+        <div>아직 등록된 메모나 체크리스트가 없어요 — 위 입력칸에서 바로 적어보세요!</div>
       </div>
     ` : `
       <div class="checklist-list">
@@ -606,7 +606,7 @@ function renderSetupTab(state, { codeGsText, codeGsLoaded }) {
             ${mode === 'remote' ? `
               <button type="button" class="btn btn-secondary" data-action="disconnect-sheet">체험 모드로 전환</button>
             ` : `
-              <button type="button" class="btn btn-secondary" data-action="reset-demo">체험 샘플 초기화</button>
+              <button type="button" class="btn btn-secondary" data-action="reset-demo">로컬 데이터 비우기</button>
             `}
           </div>
         </form>

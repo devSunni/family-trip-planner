@@ -3,13 +3,13 @@
  */
 
 import { AppsScriptClient, LocalDemoClient } from './api.js';
-import { DEFAULT_USER_NAME } from './constants.js';
-import { STORAGE_KEYS, parseShareHash } from './share.js';
+import { DEFAULT_USER_NAME, DEFAULT_API_URL } from './constants.js';
+import { STORAGE_KEYS, parseShareHash, isValidAppsScriptUrl } from './share.js';
 
 export const POLL_INTERVAL_MS = 5000;
 
 export class TripStore {
-  constructor({ storage, fetchImpl } = {}) {
+  constructor({ storage, fetchImpl, defaultApiUrl = DEFAULT_API_URL } = {}) {
     this.storage = storage || (typeof localStorage !== 'undefined' ? localStorage : createMemoryStorage());
     this.fetchImpl = fetchImpl;
     this.demoClient = new LocalDemoClient(this.storage);
@@ -18,7 +18,9 @@ export class TripStore {
     this.pollTimer = null;
     this.pollInFlight = false;
 
-    const savedUrl = this.storage.getItem(STORAGE_KEYS.API_URL) || '';
+    const storedUrl = this.storage.getItem(STORAGE_KEYS.API_URL) || '';
+    const fallbackUrl = isValidAppsScriptUrl(defaultApiUrl) ? defaultApiUrl.trim() : '';
+    const savedUrl = storedUrl || fallbackUrl;
     const savedName = this.storage.getItem(STORAGE_KEYS.USER_NAME) || '';
     const userPicked = this.storage.getItem(STORAGE_KEYS.USER_PICKED) === '1';
     const savedPin = this.storage.getItem(STORAGE_KEYS.PIN) || '';

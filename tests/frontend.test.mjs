@@ -5,9 +5,12 @@ import {
   buildShareLink,
   parseShareHash,
   isValidAppsScriptUrl,
-  escapeHtml
+  escapeHtml,
+  STORAGE_KEYS
 } from '../src/share.js';
 import {
+  DEFAULT_API_URL,
+  createInitialData,
   formatDayLabel,
   formatTripDateRange,
   buildNaverMapUrl,
@@ -98,13 +101,33 @@ test('AppsScriptClient: 배포 권한 오류(구글 로그인 HTML 반환) 시 �
   assert.match(res.message, /모든 사용자/);
 });
 
-test('TripStore: 체험 모드 무로그인 즉시 편집(일정 추가·상태 토글·투표·일정 확정 반영·체크리스트)', async () => {
+test('초기 상태는 일정·식당·메모가 모두 비어 있고 스토리지 키 버전(v2)과 DEFAULT_API_URL 자리가 준비됨', async () => {
+  assert.equal(STORAGE_KEYS.DEMO_DATA, 'ftp_demo_data_v2');
+  assert.equal(typeof DEFAULT_API_URL, 'string');
+
+  const initial = createInitialData();
+  assert.deepEqual(initial.schedule, []);
+  assert.deepEqual(initial.restaurants, []);
+  assert.deepEqual(initial.checklist, []);
+
+  // defaultApiUrl이 설정되어 있으면 별도 해시 없이도 자동으로 remote 모드 시작
+  const remoteStore = new TripStore({
+    defaultApiUrl: 'https://script.google.com/macros/s/configured-sheet/exec'
+  });
+  assert.equal(remoteStore.state.mode, 'remote');
+  assert.equal(remoteStore.state.apiUrl, 'https://script.google.com/macros/s/configured-sheet/exec');
+  remoteStore.stopPolling();
+});
+
+test('TripStore: 빈 초기 상태에서 무로그인 즉시 편집(일정 추가·상태 토글·투표·일정 확정 반영·체크리스트)', async () => {
   const store = new TripStore();
   await store.init('');
 
   assert.equal(store.state.mode, 'demo');
   assert.equal(store.state.userName, '가족');
-  assert.ok(store.state.data.schedule.length > 0);
+  assert.equal(store.state.data.schedule.length, 0);
+  assert.equal(store.state.data.restaurants.length, 0);
+  assert.equal(store.state.data.checklist.length, 0);
 
   // 최소 입력(시간+제목)으로 일정 추가
   const addSch = await store.upsertSchedule({ day: 2, time: '14:00', title: '바다 산책' });

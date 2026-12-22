@@ -8,7 +8,7 @@ export const STORAGE_KEYS = {
   USER_NAME: 'ftp_user_name_v1',
   USER_PICKED: 'ftp_user_picked_v1',
   PIN: 'ftp_pin_v1',
-  DEMO_DATA: 'ftp_demo_data_v1'
+  DEMO_DATA: 'ftp_demo_data_v2'
 };
 
 /**
