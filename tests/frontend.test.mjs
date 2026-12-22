@@ -16,6 +16,14 @@ import {
 import {
   DEFAULT_API_URL,
   createInitialData,
+  clampTripDays,
+  parseMetaNoticeAndDays,
+  encodeMetaNoticeWithDays,
+  parseScheduleMemoAndDay,
+  encodeScheduleMemoWithDay,
+  formatTripDuration,
+  calculateEndDate,
+  calculateTripDaysFromRange,
   normalizeTime,
   normalizeDate,
   formatDayLabel,
@@ -27,8 +35,15 @@ import {
   buildScheduleDraftFromPlace
 } from '../src/constants.js';
 import { AppsScriptClient } from '../src/api.js';
-import { TripStore } from '../src/store.js';
-import { renderApp, renderPlacesResults, renderPlacesMapShell, renderRestaurantModal } from '../src/ui.js';
+import { TripStore, resolveBackNavigation } from '../src/store.js';
+import {
+  renderApp,
+  renderPlacesResults,
+  renderPlacesMapShell,
+  renderRestaurantModal,
+  renderScheduleModal,
+  renderMetaModal
+} from '../src/ui.js';
 import {
   BUNDLED_PLACE_COORDS,
   GEOCODE_CACHE_KEY,
@@ -366,10 +381,10 @@ test('UI 라벨 일관성 및 Smart Paste 모달 마크업 검증: 장소 용어
 
   const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.ok(!indexHtml.includes('식당 투표'), 'index.html에 "식당 투표" 문구가 없어야 함');
-  assert.match(indexHtml, /styles\.css\?v=9/);
-  assert.match(indexHtml, /src\/main\.js\?v=9/);
+  assert.match(indexHtml, /styles\.css\?v=10/);
+  assert.match(indexHtml, /src\/main\.js\?v=10/);
   assert.match(indexHtml, /leaflet@1\.9\.4|leaflet\/1\.9\.4/);
-  assert.match(indexHtml, /theme-color" content="#F2F2F7"/);
+  assert.match(indexHtml, /theme-color" content="#F7F7F8"/);
 
   const codeGs = readFileSync(new URL('../apps-script/Code.gs', import.meta.url), 'utf8');
   assert.ok(!codeGs.includes('식당 투표'), '설정 탭에 노출되는 Code.gs에도 오래된 "식당 투표" 문구가 없어야 함');
@@ -712,14 +727,15 @@ test('일차별 동선 폴리라인 시간순 정렬 및 지도 탭 UI 마크업
   store.setUI({ activeTab: 'restaurants', placeViewMode: 'map' });
 
   const appHtml = renderApp(store.state);
-  assert.match(appHtml, /📋 목록/);
-  assert.match(appHtml, /🗺️ 지도/);
+  assert.match(appHtml, /data-view="list"[^>]*>\s*목록\s*<\/button>/);
+  assert.match(appHtml, /data-view="map"[^>]*>\s*지도\s*<\/button>/);
   assert.match(appHtml, /id="places-map-canvas"/);
   assert.match(appHtml, /전체 맞춤/);
   assert.match(appHtml, /동선 보기/);
 
   const mapShellHtml = renderPlacesMapShell(store.state);
   assert.match(mapShellHtml, /data-map-count-pill="1"/);
+  assert.match(mapShellHtml, /id="places-map-preview-slot"/);
 
   const previewHtml = renderMapPreviewCard(
     { ...store.state.data.restaurants[0], _scheduledDays: [2] },
@@ -727,12 +743,219 @@ test('일차별 동선 폴리라인 시간순 정렬 및 지도 탭 UI 마크업
     '아빠'
   );
   assert.match(previewHtml, /불국사/);
-  assert.match(previewHtml, /2일차 반영됨/);
+  assert.match(previewHtml, /2일차 반영/);
   assert.match(previewHtml, /일정에 반영/);
   assert.match(previewHtml, /네이버지도/);
   assert.match(previewHtml, /카카오맵/);
-  assert.match(previewHtml, /투표됨 \(1\)/);
+  assert.match(previewHtml, /aria-pressed="true"/);
   assert.match(previewHtml, /편집/);
 
   store.stopPolling();
+});
+
+test('유연한 여행 일수(1~14일): 기간 라벨, 시작일/종료일 연동, 구버전 Code.gs 무재배포 마커 인코딩/디코딩', async () => {
+  assert.equal(clampTripDays(0), 1);
+  assert.equal(clampTripDays(1), 1);
+  assert.equal(clampTripDays(14), 14);
+  assert.equal(clampTripDays(30), 14);
+  assert.equal(clampTripDays(undefined), 3);
+
+  assert.equal(formatTripDuration(1), '당일치기');
+  assert.equal(formatTripDuration(2), '1박 2일');
+  assert.equal(formatTripDuration(3), '2박 3일');
+  assert.equal(formatTripDuration(4), '3박 4일');
+  assert.equal(formatTripDuration(14), '13박 14일');
+
+  assert.equal(formatTripDateRange('2026-05-01', 1), '2026.5.1(금) · 당일치기');
+  assert.equal(formatTripDateRange('2026-05-01', 2), '2026.5.1(금) ~ 5.2(토) · 1박 2일');
+  assert.equal(formatTripDateRange('2026-05-01', 4), '2026.5.1(금) ~ 5.4(월) · 3박 4일');
+  assert.equal(formatTripDateRange('', 5), '날짜 미정 · 4박 5일');
+
+  assert.equal(calculateEndDate('2026-05-01', 1), '2026-05-01');
+  assert.equal(calculateEndDate('2026-05-01', 4), '2026-05-04');
+  assert.equal(calculateTripDaysFromRange('2026-05-01', '2026-05-04'), 4);
+  assert.equal(calculateTripDaysFromRange('2026-05-01', '2026-05-01'), 1);
+
+  // Meta notice [[days:N]] 인코딩/디코딩: 기본 3일은 마커 미삽입, 그 외 일수는 마커 보존 & UI 깔끔 스트립
+  assert.equal(encodeMetaNoticeWithDays('우산 챙기기', 3), '우산 챙기기');
+  assert.equal(encodeMetaNoticeWithDays('우산 챙기기', 5), '우산 챙기기\n[[days:5]]');
+  assert.equal(encodeMetaNoticeWithDays('', 1), '[[days:1]]');
+  assert.deepEqual(parseMetaNoticeAndDays('우산 챙기기\n[[days:5]]', undefined), { notice: '우산 챙기기', days: 5 });
+  assert.deepEqual(parseMetaNoticeAndDays('[[days:1]]', undefined), { notice: '', days: 1 });
+  assert.deepEqual(parseMetaNoticeAndDays('평범한 공지', undefined), { notice: '평범한 공지', days: 3 });
+
+  // Schedule memo [[day:N]] 인코딩/디코딩: 1~3일차는 마커 없음, 4일차 이상은 구버전 Code.gs의 day=1 클램핑 복원
+  assert.equal(encodeScheduleMemoWithDay('주차장 넓음', 2), '주차장 넓음');
+  assert.equal(encodeScheduleMemoWithDay('주차장 넓음', 5), '주차장 넓음\n[[day:5]]');
+  assert.equal(encodeScheduleMemoWithDay('', 4), '[[day:4]]');
+  assert.deepEqual(parseScheduleMemoAndDay('주차장 넓음\n[[day:5]]', 1), { memo: '주차장 넓음', day: 5 });
+  assert.deepEqual(parseScheduleMemoAndDay('[[day:4]]', 1), { memo: '', day: 4 });
+  assert.deepEqual(parseScheduleMemoAndDay('일반 메모', 2), { memo: '일반 메모', day: 2 });
+
+  // 구버전 라이브 Code.gs(days 컬럼 미지원, schedule.day 1..3 클램핑) 시뮬레이션으로 왕복 호환성 검증
+  let storedNotice = '';
+  let storedSchedule = null;
+  const legacyMockFetch = async (_url, opts = {}) => {
+    const method = (opts.method || 'GET').toUpperCase();
+    if (method === 'POST') {
+      const body = JSON.parse(opts.body || '{}');
+      if (body.action === 'saveMeta') {
+        storedNotice = body.meta.notice || '';
+        return {
+          ok: true,
+          text: async () => JSON.stringify({
+            ok: true,
+            rev: 2,
+            meta: { title: body.meta.title, startDate: body.meta.startDate, notice: storedNotice }
+          })
+        };
+      }
+      if (body.action === 'upsertSchedule') {
+        // 구버전 Code.gs처럼 day > 3을 1로 클램핑
+        const clampedLegacyDay = body.item.day === 2 ? 2 : body.item.day === 3 ? 3 : 1;
+        storedSchedule = {
+          ...body.item,
+          day: clampedLegacyDay,
+          version: 1
+        };
+        return {
+          ok: true,
+          text: async () => JSON.stringify({ ok: true, rev: 3, item: storedSchedule })
+        };
+      }
+    }
+    return {
+      ok: true,
+      text: async () => JSON.stringify({
+        ok: true,
+        rev: 3,
+        activeUsers: ['아빠'],
+        data: {
+          meta: { title: '제주 4박 5일', startDate: '2026-07-01', notice: storedNotice },
+          schedule: storedSchedule ? [storedSchedule] : [],
+          restaurants: [],
+          checklist: []
+        }
+      })
+    };
+  };
+
+  const store = new TripStore({
+    defaultApiUrl: 'https://script.google.com/macros/s/legacy/exec',
+    fetchImpl: legacyMockFetch
+  });
+  await store.saveMeta({ title: '제주 4박 5일', startDate: '2026-07-01', days: 5, notice: '렌터카 예약 완료' });
+  assert.equal(storedNotice, '렌터카 예약 완료\n[[days:5]]');
+  assert.equal(store.state.data.meta.days, 5);
+  assert.equal(store.state.data.meta.notice, '렌터카 예약 완료');
+
+  await store.upsertSchedule({ day: 5, time: '11:00', title: '공항 출발', memo: '면세점 픽업' });
+  assert.equal(storedSchedule.day, 1, '구버전 서버는 day=1로 클램핑하지만');
+  assert.match(storedSchedule.memo, /\[\[day:5\]\]/);
+  assert.equal(store.state.data.schedule[0].day, 5, '클라이언트는 5일차로 복원해야 함');
+  assert.equal(store.state.data.schedule[0].memo, '면세점 픽업', '화면에 마커가 노출되지 않아야 함');
+
+  // 전체 새로고침 후에도 5일 여행 & 5일차 일정이 그대로 복원됨
+  await store.syncNow({ forceFull: true });
+  assert.equal(store.state.data.meta.days, 5);
+  assert.equal(store.state.data.meta.notice, '렌터카 예약 완료');
+  assert.equal(store.state.data.schedule[0].day, 5);
+  assert.equal(store.state.data.schedule[0].memo, '면세점 픽업');
+
+  // 5일 여행 UI 렌더링(1일차~5일차 탭, Meta 모달 종료일/기간, Schedule 모달 5일차 선택지)
+  const html = renderApp(store.state);
+  assert.match(html, /4박 5일/);
+  assert.match(html, /5일차/);
+  assert.match(html, /timeline-rail/);
+
+  const metaModalHtml = renderMetaModal(store.state.data.meta);
+  assert.match(metaModalHtml, /name="endDate"/);
+  assert.match(metaModalHtml, /name="days"/);
+  assert.match(metaModalHtml, /4박 5일 \(5일\)/);
+
+  const schModalHtml = renderScheduleModal(null, 5, 5, '2026-07-01');
+  assert.match(schModalHtml, /value="5" selected/);
+
+  // 5일 여행 동선 폴리라인도 5일치 동적 생성
+  const routes5 = buildDayRoutePolylines(store.state.data.schedule, [], undefined, 5);
+  assert.equal(routes5.length, 5);
+
+  store.stopPolling();
+});
+
+test('Apple 스타일 뒤로가기 상태 전이(resolveBackNavigation): 종료 팝업 없이 계층별 자연 복귀', () => {
+  // 1) 모달이 열려 있으면 모달만 닫기
+  assert.equal(
+    resolveBackNavigation({ modalOpen: true, pinRequired: false, activeTab: 'restaurants', placeViewMode: 'map', mapPreviewOpen: true }),
+    'close-modal'
+  );
+  // PIN 필수 모달은 뒤로가기로 임의 닫기 불가
+  assert.equal(
+    resolveBackNavigation({ modalOpen: true, pinRequired: true, activeTab: 'schedule' }),
+    'native-exit'
+  );
+  // 2) 지도 하단 프리뷰 카드가 열려 있으면 프리뷰만 닫기
+  assert.equal(
+    resolveBackNavigation({ modalOpen: false, activeTab: 'restaurants', placeViewMode: 'map', mapPreviewOpen: true }),
+    'close-map-preview'
+  );
+  // 3) 장소 지도 모드면 목록 모드로 복귀
+  assert.equal(
+    resolveBackNavigation({ modalOpen: false, activeTab: 'restaurants', placeViewMode: 'map', mapPreviewOpen: false }),
+    'exit-map-view'
+  );
+  // 4) 비홈 탭(장소/메모/설정)이면 홈 탭(일정)으로 복귀
+  assert.equal(resolveBackNavigation({ activeTab: 'restaurants', placeViewMode: 'list' }), 'go-home-tab');
+  assert.equal(resolveBackNavigation({ activeTab: 'checklist' }), 'go-home-tab');
+  assert.equal(resolveBackNavigation({ activeTab: 'setup' }), 'go-home-tab');
+  // 5) 홈 탭(일정) + 모달 없음 -> 네이티브 뒤로가기 허용 (종료 확인 팝업 없음)
+  assert.equal(resolveBackNavigation({ modalOpen: false, activeTab: 'schedule' }), 'native-exit');
+});
+
+test('새 실행 시 항상 홈 탭(일정)에서 시작 & Apple × Threads 미니멀 UI(이모지 제거 + 5슬롯 하단 바 + 지도 보기 점프)', () => {
+  const mem = new Map([
+    [STORAGE_KEYS.USER_NAME, '엄마'],
+    [STORAGE_KEYS.USER_PICKED, '1'],
+    ['ftp_last_tab', 'restaurants']
+  ]);
+  const storage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k)
+  };
+
+  // 이전 실행에서 다른 탭으로 전환했더라도 새 인스턴스(새 실행)는 항상 schedule 탭으로 시작
+  const firstStore = new TripStore({ storage, defaultApiUrl: '' });
+  firstStore.setUI({ activeTab: 'setup' });
+  firstStore.stopPolling();
+
+  const freshStore = new TripStore({ storage, defaultApiUrl: '' });
+  assert.equal(freshStore.state.ui.activeTab, 'schedule', '새 실행 시 항상 홈 탭(schedule)으로 시작해야 함');
+
+  // Threads 5슬롯 하단 바 & 플로팅 FAB 제거 & 장식 이모지 제거 검증
+  freshStore.state.data.schedule = [
+    { id: 's1', day: 1, time: '10:00', category: 'tour', status: 'confirmed', title: '불국사 관람', place: '불국사', mapUrl: '', memo: '' }
+  ];
+  freshStore.state.data.restaurants = [
+    { id: 'r1', slot: 'place_tour', name: '불국사', menu: '유네스코', price: '', tags: [], mapUrl: '', memo: '', votes: ['엄마'] }
+  ];
+  freshStore.state.data.checklist = [
+    { id: 'c1', category: 'packing', text: '보조배터리', checked: false, updatedBy: '엄마' }
+  ];
+
+  const decorativeEmojiRe = /[🗓🍽☕🏖🏨📌📋🗺👥✅✏🔄🔗📍👍✨🎒🚗💰💬📅⏳📢👋🔒📝🗑]/u;
+
+  for (const tab of ['schedule', 'restaurants', 'checklist', 'setup']) {
+    freshStore.setUI({ activeTab: tab });
+    const html = renderApp(freshStore.state);
+    assert.ok(!html.includes('class="fab-btn"'), `${tab} 탭에 플로팅 FAB가 없어야 함`);
+    assert.match(html, /data-testid="threads-bottom-nav"/, `${tab} 탭에 Threads 5슬롯 하단 바가 있어야 함`);
+    assert.match(html, /data-action="quick-add"/, `${tab} 탭 하단 바 중앙에 + 빠른 추가 버튼이 있어야 함`);
+    assert.ok(!decorativeEmojiRe.test(html), `${tab} 탭 UI 크롬에 장식용 이모지가 남아 있으면 안 됨`);
+    if (tab === 'restaurants') {
+      assert.match(html, /data-action="focus-place-on-map"/, '장소 목록 카드에 지도 보기 점프 버튼이 있어야 함');
+    }
+  }
+
+  freshStore.stopPolling();
 });

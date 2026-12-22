@@ -4,8 +4,16 @@
  * 2) LocalDemoClient — 시트 미연결 시 로컬 체험 모드 (localStorage 기반, 동일한 API 계약)
  */
 
-import { createInitialData, getSlotMeta, DEFAULT_USER_NAME, normalizeTime, normalizeDate } from './constants.js?v=9';
-import { STORAGE_KEYS, extractFirstUrl } from './share.js?v=9';
+import {
+  createInitialData,
+  getSlotMeta,
+  DEFAULT_USER_NAME,
+  DEFAULT_TRIP_DAYS,
+  clampTripDays,
+  normalizeTime,
+  normalizeDate
+} from './constants.js?v=10';
+import { STORAGE_KEYS, extractFirstUrl } from './share.js?v=10';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -231,8 +239,9 @@ export class LocalDemoClient {
     const now = new Date().toISOString();
     data.meta = {
       ...data.meta,
-      title: (meta.title || '').trim() || '우리 가족 2박 3일 여행',
+      title: (meta.title || '').trim() || '우리 가족 여행',
       startDate: meta.startDate !== undefined ? normalizeDate(meta.startDate) : normalizeDate(data.meta.startDate),
+      days: meta.days !== undefined ? clampTripDays(meta.days) : clampTripDays(data.meta.days ?? DEFAULT_TRIP_DAYS),
       notice: meta.notice !== undefined ? meta.notice : data.meta.notice,
       updatedAt: now,
       updatedBy: user || DEFAULT_USER_NAME
@@ -251,7 +260,7 @@ export class LocalDemoClient {
       const existing = data.schedule[idx];
       const updated = {
         ...existing,
-        day: Number(item.day ?? existing.day) || 1,
+        day: clampTripDays(item.day ?? existing.day, 1),
         time: normalizeTime(item.time ?? existing.time) || '10:00',
         category: item.category ?? existing.category ?? 'etc',
         status: item.status ?? existing.status ?? 'confirmed',
@@ -270,7 +279,7 @@ export class LocalDemoClient {
 
     const created = {
       id: item.id || generateClientId('sch'),
-      day: Number(item.day) || 1,
+      day: clampTripDays(item.day || 1, 1),
       time: normalizeTime(item.time) || '10:00',
       category: item.category || 'tour',
       status: item.status === 'candidate' ? 'candidate' : 'confirmed',

@@ -2,11 +2,48 @@
  * 중앙 상태 스토어 + 5초 실시간 폴링 + 0ms 낙관적 UI(Optimistic Updates) + Stale Poll 역전 차단 + 충돌 처리
  */
 
-import { AppsScriptClient, LocalDemoClient } from './api.js?v=9';
-import { DEFAULT_USER_NAME, DEFAULT_API_URL, normalizeTime, normalizeDate } from './constants.js?v=9';
-import { STORAGE_KEYS, parseShareHash, isValidAppsScriptUrl, extractFirstUrl } from './share.js?v=9';
+import { AppsScriptClient, LocalDemoClient } from './api.js?v=10';
+import {
+  DEFAULT_USER_NAME,
+  DEFAULT_API_URL,
+  DEFAULT_TRIP_DAYS,
+  clampTripDays,
+  parseMetaNoticeAndDays,
+  encodeMetaNoticeWithDays,
+  parseScheduleMemoAndDay,
+  encodeScheduleMemoWithDay,
+  normalizeTime,
+  normalizeDate
+} from './constants.js?v=10';
+import { STORAGE_KEYS, parseShareHash, isValidAppsScriptUrl, extractFirstUrl } from './share.js?v=10';
 
 export const POLL_INTERVAL_MS = 5000;
+
+/**
+ * Apple 스타일 뒤로가기 상태 전이 (종료 확인 팝업 없음)
+ * 우선순위: 모달 닫기 -> 지도 프리뷰 닫기 -> 지도에서 목록 복귀 -> 홈 탭(일정) 복귀 -> 네이티브 뒤로가기
+ */
+export function resolveBackNavigation({
+  modalOpen = false,
+  pinRequired = false,
+  activeTab = 'schedule',
+  placeViewMode = 'list',
+  mapPreviewOpen = false
+} = {}) {
+  if (modalOpen && !pinRequired) {
+    return 'close-modal';
+  }
+  if (activeTab === 'restaurants' && placeViewMode === 'map' && mapPreviewOpen) {
+    return 'close-map-preview';
+  }
+  if (activeTab === 'restaurants' && placeViewMode === 'map') {
+    return 'exit-map-view';
+  }
+  if (activeTab !== 'schedule') {
+    return 'go-home-tab';
+  }
+  return 'native-exit';
+}
 
 function generateClientId(prefix = 'id') {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -61,14 +98,15 @@ export class TripStore {
       lastSyncedAt: null,
       errorMessage: '',
       data: {
-        meta: { title: '우리 가족 2박 3일 여행', startDate: '', notice: '' },
+        meta: { title: '우리 가족 여행', startDate: '', days: DEFAULT_TRIP_DAYS, notice: '' },
         schedule: [],
         restaurants: [],
         checklist: []
       },
       ui: {
+        // 6번 요구사항: 새 실행 시 항상 홈 탭('schedule')으로 시작 (localStorage 미복원)
         activeTab: 'schedule', // 'schedule' | 'restaurants' | 'checklist' | 'setup'
-        dayFilter: 'all', // 'all' | 1 | 2 | 3
+        dayFilter: 'all', // 'all' | 1..14
         slotFilter: 'all', // 'all' | 'place_food' | 'place_cafe' | 'place_tour' | 'place_stay' | 'place_etc'
         placeViewMode: 'list', // 'list' | 'map'
         restaurantSort: 'votes', // 'votes' | 'category' | 'latest'
@@ -470,20 +508,35 @@ export class TripStore {
     const prevMeta = { ...(this.state.data.meta || {}) };
     const prevPinProtected = this.state.pinProtected;
 
+    const nextDays = clampTripDays(
+      meta && meta.days !== undefined ? meta.days : (prevMeta.days ?? DEFAULT_TRIP_DAYS)
+    );
+    const visibleNotice = meta && meta.notice !== undefined ? meta.notice : (prevMeta.notice || '');
+    const wireNotice = encodeMetaNoticeWithDays(visibleNotice, nextDays);
+
+    const wireMeta = {
+      ...meta,
+      days: nextDays,
+      notice: wireNotice
+    };
+
     const optimisticMeta = normalizeMeta({
       ...prevMeta,
-      ...meta,
+      ...wireMeta,
       updatedBy: this.state.userName,
       updatedAt: new Date().toISOString()
     });
     this.state.data = { ...this.state.data, meta: optimisticMeta };
+    if (this.state.ui.dayFilter !== 'all' && Number(this.state.ui.dayFilter) > nextDays) {
+      this.state.ui = { ...this.state.ui, dayFilter: 'all' };
+    }
     if (pinChanged) {
       this.state.pinProtected = Boolean(meta && meta.pin);
     }
 
     return this._runMutation(
       () => this.client.saveMeta({
-        meta,
+        meta: wireMeta,
         pinChanged,
         user: this.state.userName,
         pin: this.state.pin
@@ -517,6 +570,13 @@ export class TripStore {
     const existing = item.id ? prevList.find((s) => s.id === item.id) : null;
     const clientId = existing ? existing.id : (item.id || generateClientId('sch'));
 
+    const resolvedDay = clampTripDays(
+      item.day !== undefined ? item.day : (existing?.day ?? 1),
+      1
+    );
+    const visibleMemo = item.memo !== undefined ? item.memo : (existing?.memo || '');
+    const wireMemo = encodeScheduleMemoWithDay(visibleMemo, resolvedDay);
+
     const optimisticItem = normalizeScheduleItem({
       day: 1,
       time: '10:00',
@@ -529,6 +589,8 @@ export class TripStore {
       version: 1,
       ...(existing || {}),
       ...item,
+      day: resolvedDay,
+      memo: wireMemo,
       id: clientId,
       updatedBy: this.state.userName,
       updatedAt: new Date().toISOString()
@@ -537,7 +599,12 @@ export class TripStore {
     // 0ms 낙관적 반영
     this._mergeItem('schedule', optimisticItem, { silent: true });
 
-    const payloadItem = { ...item, id: clientId };
+    const payloadItem = {
+      ...item,
+      id: clientId,
+      day: resolvedDay,
+      memo: wireMemo
+    };
 
     return this._runMutation(
       () => this.client.upsertSchedule({
@@ -710,18 +777,21 @@ export class TripStore {
     const prevSchedule = [...this.state.data.schedule];
     const rest = this.state.data.restaurants.find((r) => r.id === restaurantId);
     const tempId = generateClientId('sch');
+    const resolvedDay = clampTripDays(day || 1, 1);
+    const rawMemo = memo !== undefined ? memo : (rest?.memo || '');
+    const wireMemo = encodeScheduleMemoWithDay(rawMemo, resolvedDay);
 
     if (rest) {
       const optimisticSchedule = normalizeScheduleItem({
         id: tempId,
-        day: Number(day) || 1,
+        day: resolvedDay,
         time: time || '12:30',
         category: rest.slot === 'cafe' || rest.slot === 'place_cafe' ? 'cafe' : 'meal',
         status: 'confirmed',
         title: title || rest.name,
         place: rest.name,
         mapUrl: rest.mapUrl || '',
-        memo: memo || rest.memo || '',
+        memo: wireMemo,
         version: 1,
         updatedBy: this.state.userName,
         updatedAt: new Date().toISOString()
@@ -732,10 +802,10 @@ export class TripStore {
     return this._runMutation(
       () => this.client.promoteRestaurantToSchedule({
         restaurantId,
-        day,
+        day: resolvedDay,
         time,
         title,
-        memo,
+        memo: wireMemo,
         user: this.state.userName,
         pin: this.state.pin
       }),
@@ -878,10 +948,12 @@ export class TripStore {
 
 function normalizeMeta(rawMeta) {
   const m = rawMeta || {};
+  const parsed = parseMetaNoticeAndDays(m.notice, m.days);
   return {
-    title: m.title || '우리 가족 2박 3일 여행',
+    title: m.title || '우리 가족 여행',
     startDate: normalizeDate(m.startDate),
-    notice: m.notice || '',
+    days: parsed.days,
+    notice: parsed.notice,
     updatedAt: m.updatedAt || '',
     updatedBy: m.updatedBy || ''
   };
@@ -889,9 +961,11 @@ function normalizeMeta(rawMeta) {
 
 function normalizeScheduleItem(item) {
   if (!item) return item;
+  const parsed = parseScheduleMemoAndDay(item.memo, item.day);
   return {
     ...item,
-    day: Number(item.day) || 1,
+    day: parsed.day,
+    memo: parsed.memo,
     time: normalizeTime(item.time) || '10:00',
     mapUrl: extractFirstUrl(item.mapUrl || '')
   };

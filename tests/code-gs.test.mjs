@@ -455,3 +455,53 @@ test('Code.gs: Google Sheets Date 객체/문자열 시간과 startDate를 HH:MM 
   assert.equal(savedSch.ok, true);
   assert.equal(savedSch.item.time, '17:00');
 });
+
+test('Code.gs: 유연한 여행 일수(1~14일) clampDay_ 및 Meta.days 저장·조회 지원', () => {
+  const env = createAppsScriptSandbox();
+
+  const savedMeta = env.callPost({
+    action: 'saveMeta',
+    user: '아빠',
+    meta: { title: '제주 5박 6일 여행', startDate: '2026-08-01', days: 6, notice: '항공권 확인' }
+  });
+  assert.equal(savedMeta.ok, true);
+  assert.equal(savedMeta.meta.days, 6);
+
+  const day4 = env.callPost({
+    action: 'upsertSchedule',
+    user: '아빠',
+    item: { day: 4, time: '10:00', title: '우도 투어' }
+  });
+  assert.equal(day4.ok, true);
+  assert.equal(day4.item.day, 4);
+
+  const day14 = env.callPost({
+    action: 'upsertSchedule',
+    user: '엄마',
+    item: { day: 14, time: '15:00', title: '귀국' }
+  });
+  assert.equal(day14.ok, true);
+  assert.equal(day14.item.day, 14);
+
+  // 범위 밖(0, 99)은 1..14로 안전하게 클램핑
+  const clampedLow = env.callPost({
+    action: 'upsertSchedule',
+    user: '아빠',
+    item: { day: 0, time: '09:00', title: '하한 테스트' }
+  });
+  assert.equal(clampedLow.item.day, 1);
+
+  const clampedHigh = env.callPost({
+    action: 'upsertSchedule',
+    user: '아빠',
+    item: { day: 99, time: '18:00', title: '상한 테스트' }
+  });
+  assert.equal(clampedHigh.item.day, 14);
+
+  const all = env.callGet({ action: 'getAll', user: '아빠' });
+  assert.equal(all.data.meta.days, 6);
+  assert.deepEqual(
+    all.data.schedule.map((s) => s.day).sort((a, b) => a - b),
+    [1, 4, 14, 14]
+  );
+});

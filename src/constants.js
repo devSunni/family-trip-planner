@@ -1,8 +1,140 @@
 /**
- * 상수, 카테고리, 식사 슬롯, 날짜/지도 유틸리티, 2박 3일 한국 가족여행 샘플 데이터
+ * 상수, 카테고리, 식사 슬롯, 유연한 여행 일수(1~14일), 날짜/지도 유틸리티
  */
 
 export const DEFAULT_USER_NAME = '가족';
+
+export const MIN_TRIP_DAYS = 1;
+export const MAX_TRIP_DAYS = 14;
+export const DEFAULT_TRIP_DAYS = 3;
+
+const META_DAYS_MARKER_RE = /\s*\[\[days:(\d{1,2})\]\]\s*/g;
+const SCHEDULE_DAY_MARKER_RE = /\s*\[\[day:(\d{1,2})\]\]\s*/g;
+
+export function clampTripDays(value, fallback = DEFAULT_TRIP_DAYS) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  const int = Math.round(n);
+  if (int < MIN_TRIP_DAYS) return MIN_TRIP_DAYS;
+  if (int > MAX_TRIP_DAYS) return MAX_TRIP_DAYS;
+  return int;
+}
+
+/**
+ * 구버전 라이브 Code.gs 무재배포 호환:
+ * meta.notice 문자열 안의 [[days:N]] 마커에서 여행 일수를 추출하고 사용자용 공지 텍스트를 반환
+ */
+export function parseMetaNoticeAndDays(rawNotice, explicitDays) {
+  const raw = String(rawNotice === undefined || rawNotice === null ? '' : rawNotice);
+  let markerDays = null;
+  let match;
+  const re = new RegExp(META_DAYS_MARKER_RE.source, 'g');
+  while ((match = re.exec(raw)) !== null) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed >= MIN_TRIP_DAYS && parsed <= MAX_TRIP_DAYS) {
+      markerDays = parsed;
+    }
+  }
+  const notice = raw.replace(META_DAYS_MARKER_RE, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const explicitNum = explicitDays !== undefined && explicitDays !== null && explicitDays !== ''
+    ? Number(explicitDays)
+    : NaN;
+  const days = Number.isFinite(explicitNum) && explicitNum >= MIN_TRIP_DAYS && explicitNum <= MAX_TRIP_DAYS
+    ? clampTripDays(explicitNum)
+    : (markerDays !== null ? markerDays : DEFAULT_TRIP_DAYS);
+
+  return { notice, days };
+}
+
+/**
+ * 구버전 라이브 Code.gs 무재배포 호환:
+ * days !== 3일 때만 meta.notice 끝에 [[days:N]] 마커를 인코딩 (기본 3일은 깨끗한 원본 유지)
+ */
+export function encodeMetaNoticeWithDays(visibleNotice, days) {
+  const cleanNotice = String(visibleNotice === undefined || visibleNotice === null ? '' : visibleNotice)
+    .replace(META_DAYS_MARKER_RE, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  const clamped = clampTripDays(days);
+  if (clamped === DEFAULT_TRIP_DAYS) {
+    return cleanNotice;
+  }
+  const marker = `[[days:${clamped}]]`;
+  return cleanNotice ? `${cleanNotice}\n${marker}` : marker;
+}
+
+/**
+ * 구버전 라이브 Code.gs 무재배포 호환:
+ * 4일차 이상 일정은 구버전 Code.gs에서 day가 1~3으로 클램핑되므로,
+ * item.memo의 [[day:N]] 마커에서 원래 일차를 복원하고 사용자용 메모를 반환
+ */
+export function parseScheduleMemoAndDay(rawMemo, rawDay) {
+  const raw = String(rawMemo === undefined || rawMemo === null ? '' : rawMemo);
+  let markerDay = null;
+  let match;
+  const re = new RegExp(SCHEDULE_DAY_MARKER_RE.source, 'g');
+  while ((match = re.exec(raw)) !== null) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed >= MIN_TRIP_DAYS && parsed <= MAX_TRIP_DAYS) {
+      markerDay = parsed;
+    }
+  }
+  const memo = raw.replace(SCHEDULE_DAY_MARKER_RE, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const numericDay = Number(rawDay);
+  let day;
+  if (Number.isFinite(numericDay) && numericDay > 3) {
+    day = clampTripDays(numericDay, 1);
+  } else if (markerDay !== null) {
+    day = markerDay;
+  } else {
+    day = clampTripDays(numericDay || 1, 1);
+  }
+  return { memo, day };
+}
+
+/**
+ * 4일차 이상 일정 저장 시 item.memo에 [[day:N]] 마커를 인코딩 (1~3일차는 깨끗한 원본 유지)
+ */
+export function encodeScheduleMemoWithDay(visibleMemo, day) {
+  const cleanMemo = String(visibleMemo === undefined || visibleMemo === null ? '' : visibleMemo)
+    .replace(SCHEDULE_DAY_MARKER_RE, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  const clamped = clampTripDays(day, 1);
+  if (clamped <= 3) {
+    return cleanMemo;
+  }
+  const marker = `[[day:${clamped}]]`;
+  return cleanMemo ? `${cleanMemo}\n${marker}` : marker;
+}
+
+export function formatTripDuration(days = DEFAULT_TRIP_DAYS) {
+  const d = clampTripDays(days);
+  if (d === 1) return '당일치기';
+  return `${d - 1}박 ${d}일`;
+}
+
+export function calculateEndDate(startDateStr, days = DEFAULT_TRIP_DAYS) {
+  const normalized = normalizeDate(startDateStr);
+  if (!normalized) return '';
+  const dCount = clampTripDays(days);
+  const [y, m, d] = normalized.split('-').map(Number);
+  const end = new Date(y, m - 1, d + (dCount - 1));
+  if (Number.isNaN(end.getTime())) return '';
+  return `${end.getFullYear()}-${pad2(end.getMonth() + 1)}-${pad2(end.getDate())}`;
+}
+
+export function calculateTripDaysFromRange(startDateStr, endDateStr, fallback = DEFAULT_TRIP_DAYS) {
+  const sNorm = normalizeDate(startDateStr);
+  const eNorm = normalizeDate(endDateStr);
+  if (!sNorm || !eNorm) return clampTripDays(fallback);
+  const [sy, sm, sd] = sNorm.split('-').map(Number);
+  const [ey, em, ed] = eNorm.split('-').map(Number);
+  const startUtc = Date.UTC(sy, sm - 1, sd);
+  const endUtc = Date.UTC(ey, em - 1, ed);
+  const diffDays = Math.round((endUtc - startUtc) / 86400000) + 1;
+  return clampTripDays(diffDays, fallback);
+}
 
 /**
  * 추후 가족 공용 Google Apps Script 웹 앱 URL(/exec)이 확정되면 여기에 입력해 두면
@@ -15,21 +147,21 @@ export const QUICK_NICKNAMES = ['아빠', '엄마', '우리집', '큰집', '작�
 export const TIME_PRESETS = ['08:30', '10:00', '12:00', '15:00', '18:30', '20:00'];
 
 export const SCHEDULE_CATEGORIES = [
-  { id: 'move', label: '이동', icon: '🚗' },
-  { id: 'tour', label: '관광', icon: '🏖️' },
-  { id: 'meal', label: '식사', icon: '🍽️' },
-  { id: 'stay', label: '숙소', icon: '🏨' },
-  { id: 'cafe', label: '카페', icon: '☕' },
-  { id: 'etc', label: '기타', icon: '📌' }
+  { id: 'move', label: '이동', color: '#8E8E93' },
+  { id: 'tour', label: '관광', color: '#007AFF' },
+  { id: 'meal', label: '식사', color: '#FF6B35' },
+  { id: 'stay', label: '숙소', color: '#5856D6' },
+  { id: 'cafe', label: '카페', color: '#AF7A4B' },
+  { id: 'etc', label: '기타', color: '#8E8E93' }
 ];
 
 export const PLACE_CATEGORIES = [
-  { id: 'all', label: '전체', short: '전체', icon: '📋', scheduleCategory: 'tour', defaultTime: '10:00' },
-  { id: 'place_food', label: '식당', short: '식당', icon: '🍽️', scheduleCategory: 'meal', defaultTime: '12:30' },
-  { id: 'place_cafe', label: '카페·간식', short: '카페·간식', icon: '☕', scheduleCategory: 'cafe', defaultTime: '15:00' },
-  { id: 'place_tour', label: '관광·여행', short: '관광·여행', icon: '🏖️', scheduleCategory: 'tour', defaultTime: '10:00' },
-  { id: 'place_stay', label: '숙소', short: '숙소', icon: '🏨', scheduleCategory: 'stay', defaultTime: '15:00' },
-  { id: 'place_etc', label: '기타', short: '기타', icon: '📌', scheduleCategory: 'etc', defaultTime: '10:00' }
+  { id: 'all', label: '전체', short: '전체', color: '#8E8E93', scheduleCategory: 'tour', defaultTime: '10:00' },
+  { id: 'place_food', label: '식당', short: '식당', color: '#FF6B35', scheduleCategory: 'meal', defaultTime: '12:30' },
+  { id: 'place_cafe', label: '카페', short: '카페', color: '#AF7A4B', scheduleCategory: 'cafe', defaultTime: '15:00' },
+  { id: 'place_tour', label: '관광', short: '관광', color: '#007AFF', scheduleCategory: 'tour', defaultTime: '10:00' },
+  { id: 'place_stay', label: '숙소', short: '숙소', color: '#5856D6', scheduleCategory: 'stay', defaultTime: '15:00' },
+  { id: 'place_etc', label: '기타', short: '기타', color: '#8E8E93', scheduleCategory: 'etc', defaultTime: '10:00' }
 ];
 
 export const MEAL_SLOTS = [
@@ -90,9 +222,9 @@ export function getPlaceDisplayBadge(slot) {
   const cat = getPlaceCategoryMeta(s);
   const legacyMeal = MEAL_SLOTS.find((m) => m.id === s && m.id !== 'all' && m.id !== 'cafe');
   if (legacyMeal) {
-    return `${cat.icon} ${legacyMeal.label}`;
+    return legacyMeal.label;
   }
-  return `${cat.icon} ${cat.label}`;
+  return cat.label;
 }
 
 /**
@@ -161,12 +293,12 @@ export const RESTAURANT_TAG_PRESETS = [
 ];
 
 export const CHECKLIST_CATEGORIES = [
-  { id: 'all', label: '전체', icon: '📋' },
-  { id: 'stay', label: '숙소/예약', icon: '🏨' },
-  { id: 'packing', label: '준비물', icon: '🎒' },
-  { id: 'car', label: '차량/이동', icon: '🚗' },
-  { id: 'budget', label: '회비/정산', icon: '💰' },
-  { id: 'memo', label: '자유 메모', icon: '💬' }
+  { id: 'all', label: '전체', color: '#8E8E93' },
+  { id: 'stay', label: '숙소/예약', color: '#5856D6' },
+  { id: 'packing', label: '준비물', color: '#007AFF' },
+  { id: 'car', label: '차량/이동', color: '#34C759' },
+  { id: 'budget', label: '회비/정산', color: '#FF9500' },
+  { id: 'memo', label: '자유 메모', color: '#8E8E93' }
 ];
 
 const KOREAN_WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
@@ -359,18 +491,26 @@ export function formatDayLabel(startDateStr, dayNum) {
   return `${day}일차 (${date.getMonth() + 1}/${date.getDate()} ${weekday})`;
 }
 
-export function formatTripDateRange(startDateStr) {
+export function formatTripDateRange(startDateStr, days = DEFAULT_TRIP_DAYS) {
+  const dCount = clampTripDays(days);
+  const durationLabel = formatTripDuration(dCount);
   const normalized = normalizeDate(startDateStr);
   if (!normalized) {
-    return '날짜 미정 · 2박 3일';
+    return `날짜 미정 · ${durationLabel}`;
   }
   const [y, m, d] = normalized.split('-').map(Number);
   const start = new Date(y, m - 1, d);
-  const end = new Date(y, m - 1, d + 2);
-  if (Number.isNaN(start.getTime())) return '날짜 미정 · 2박 3일';
+  if (Number.isNaN(start.getTime())) return `날짜 미정 · ${durationLabel}`;
   const sW = KOREAN_WEEKDAYS[start.getDay()];
+  if (dCount === 1) {
+    return `${start.getFullYear()}.${start.getMonth() + 1}.${start.getDate()}(${sW}) · ${durationLabel}`;
+  }
+  const end = new Date(y, m - 1, d + (dCount - 1));
   const eW = KOREAN_WEEKDAYS[end.getDay()];
-  return `${start.getFullYear()}.${start.getMonth() + 1}.${start.getDate()}(${sW}) ~ ${end.getMonth() + 1}.${end.getDate()}(${eW}) · 2박 3일`;
+  const endPart = end.getFullYear() !== start.getFullYear()
+    ? `${end.getFullYear()}.${end.getMonth() + 1}.${end.getDate()}(${eW})`
+    : `${end.getMonth() + 1}.${end.getDate()}(${eW})`;
+  return `${start.getFullYear()}.${start.getMonth() + 1}.${start.getDate()}(${sW}) ~ ${endPart} · ${durationLabel}`;
 }
 
 function cleanDirectUrl(raw) {
@@ -418,8 +558,9 @@ export function getNextFridayDateStr() {
 export function createInitialData() {
   return {
     meta: {
-      title: '우리 가족 2박 3일 여행',
+      title: '우리 가족 여행',
       startDate: '',
+      days: DEFAULT_TRIP_DAYS,
       notice: '',
       updatedAt: '',
       updatedBy: ''

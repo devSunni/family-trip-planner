@@ -1,10 +1,28 @@
 /**
- * 앱 진입점 (부트스트랩, 이벤트 위임, 가시성 기반 실시간 동기화, Code.gs 로드 & 복사)
+ * 앱 진입점 (부트스트랩, 이벤트 위임, Apple 뒤로가기, 스크롤 컴팩트 헤더, 실시간 동기화)
  */
 
-import { TripStore } from './store.js?v=9';
-import { DEFAULT_API_URL, normalizeTime, normalizeDate, buildScheduleDraftFromPlace, getPlaceCategoryMeta } from './constants.js?v=9';
-import { STORAGE_KEYS, buildShareLink, isValidAppsScriptUrl, parseMapShareText, inferPlaceCategory, extractFirstUrl, mergeAddressIntoMemo } from './share.js?v=9';
+import { TripStore, resolveBackNavigation } from './store.js?v=10';
+import {
+  DEFAULT_API_URL,
+  DEFAULT_TRIP_DAYS,
+  clampTripDays,
+  calculateEndDate,
+  calculateTripDaysFromRange,
+  normalizeTime,
+  normalizeDate,
+  buildScheduleDraftFromPlace,
+  getPlaceCategoryMeta
+} from './constants.js?v=10';
+import {
+  STORAGE_KEYS,
+  buildShareLink,
+  isValidAppsScriptUrl,
+  parseMapShareText,
+  inferPlaceCategory,
+  extractFirstUrl,
+  mergeAddressIntoMemo
+} from './share.js?v=10';
 import {
   renderApp,
   renderPlacesResults,
@@ -12,18 +30,16 @@ import {
   getFilteredPlaces,
   renderScheduleModal,
   renderRestaurantModal,
-  renderPromoteModal,
   renderChecklistEditModal,
   renderMetaModal,
   renderNicknameModal,
   renderConflictModal,
   renderPinPromptModal,
   showToast
-} from './ui.js?v=9';
-import { PlacesMapController } from './map.js?v=9';
+} from './ui.js?v=10';
+import { PlacesMapController } from './map.js?v=10';
 
 const store = new TripStore();
-const placesMap = new PlacesMapController();
 const appRoot = document.getElementById('app');
 const modalRoot = document.getElementById('modal-root');
 
@@ -34,6 +50,82 @@ let currentModalOpen = false;
 let lastRenderedHtml = '';
 let isComposing = false;
 let pendingDeferredRender = false;
+
+// Apple 스타일 뒤로가기 히스토리 상태 동기화 (종료 확인 팝업 없음)
+let navDepth = 0;
+let programmaticPopPending = false;
+let programmaticPopTimer = null;
+
+const placesMap = new PlacesMapController({
+  onPreviewChange: () => {
+    reconcileHistoryDepth();
+  }
+});
+
+function initHistoryBase() {
+  try {
+    history.replaceState({ ftpNav: true, depth: 0 }, '', window.location.href);
+  } catch {
+    // ignore restricted history environments
+  }
+}
+
+function computeTargetNavDepth() {
+  let depth = 0;
+  const { activeTab, placeViewMode } = store.state.ui;
+  if (activeTab !== 'schedule') depth += 1;
+  if (activeTab === 'restaurants' && placeViewMode === 'map') {
+    depth += 1;
+    if (placesMap.hasOpenPreview()) depth += 1;
+  }
+  if (currentModalOpen && !store.state.pinRequired) {
+    depth += 1;
+  }
+  return depth;
+}
+
+function reconcileHistoryDepth() {
+  const target = computeTargetNavDepth();
+  if (target > navDepth) {
+    while (navDepth < target) {
+      navDepth += 1;
+      try {
+        history.pushState({ ftpNav: true, depth: navDepth }, '', window.location.href);
+      } catch {
+        break;
+      }
+    }
+  } else if (target < navDepth) {
+    const delta = navDepth - target;
+    navDepth = target;
+    programmaticPopPending = true;
+    clearTimeout(programmaticPopTimer);
+    programmaticPopTimer = setTimeout(() => {
+      programmaticPopPending = false;
+    }, 450);
+    try {
+      history.go(-delta);
+    } catch {
+      programmaticPopPending = false;
+    }
+  }
+}
+
+function replaceUrlPreservingHistory(nextUrl) {
+  try {
+    history.replaceState(history.state || { ftpNav: true, depth: navDepth }, '', nextUrl);
+  } catch {
+    // ignore
+  }
+}
+
+function getTripMetaContext() {
+  const meta = store.state.data?.meta || {};
+  return {
+    tripDays: clampTripDays(meta.days ?? DEFAULT_TRIP_DAYS),
+    startDate: normalizeDate(meta.startDate)
+  };
+}
 
 async function loadCodeGsSource() {
   if (codeGsLoaded) return codeGsText;
@@ -110,14 +202,12 @@ function patchMountedPlacesMapChrome(nextHtml) {
   const temp = document.createElement('div');
   temp.innerHTML = nextHtml;
 
-  // 1) 상단 헤더 갱신
   const currHeader = appRoot.querySelector('.top-header');
   const nextHeader = temp.querySelector('.top-header');
   if (currHeader && nextHeader && currHeader.innerHTML !== nextHeader.innerHTML) {
     currHeader.innerHTML = nextHeader.innerHTML;
   }
 
-  // 2) 별명 선택 바 추가/제거/갱신
   const currNick = appRoot.querySelector('.nickname-bar');
   const nextNick = temp.querySelector('.nickname-bar');
   if (currNick && !nextNick) {
@@ -131,21 +221,18 @@ function patchMountedPlacesMapChrome(nextHtml) {
     }
   }
 
-  // 3) 배너 갱신
   const currBanner = appRoot.querySelector('.banner-wrap');
   const nextBanner = temp.querySelector('.banner-wrap');
   if (currBanner && nextBanner && currBanner.innerHTML !== nextBanner.innerHTML) {
     currBanner.innerHTML = nextBanner.innerHTML;
   }
 
-  // 4) 데스크톱 탭 카운트 갱신
   const currTabs = appRoot.querySelector('.desktop-tabs');
   const nextTabs = temp.querySelector('.desktop-tabs');
   if (currTabs && nextTabs && currTabs.innerHTML !== nextTabs.innerHTML) {
     currTabs.innerHTML = nextTabs.innerHTML;
   }
 
-  // 5) 장소 분류 필터 필 갱신 (가로 스크롤 보존)
   const currPills = appRoot.querySelector('.places-cat-toolbar .filter-pills');
   const nextPills = temp.querySelector('.places-cat-toolbar .filter-pills');
   if (currPills && nextPills && currPills.innerHTML !== nextPills.innerHTML) {
@@ -154,7 +241,6 @@ function patchMountedPlacesMapChrome(nextHtml) {
     currPills.scrollLeft = prevLeft;
   }
 
-  // 6) 미반영만 토글 버튼 상태 갱신
   const currUnsched = appRoot.querySelector('[data-action="toggle-unscheduled-only"]');
   const nextUnsched = temp.querySelector('[data-action="toggle-unscheduled-only"]');
   if (currUnsched && nextUnsched) {
@@ -162,7 +248,6 @@ function patchMountedPlacesMapChrome(nextHtml) {
     currUnsched.innerHTML = nextUnsched.innerHTML;
   }
 
-  // 7) 검색창 placeholder와 지우기 버튼만 갱신 (input DOM/포커스/IME 절대 유지)
   const currSearch = appRoot.querySelector('[data-action-input="place-search"]');
   const nextSearch = temp.querySelector('[data-action-input="place-search"]');
   if (currSearch && nextSearch) {
@@ -172,7 +257,6 @@ function patchMountedPlacesMapChrome(nextHtml) {
     }
   }
 
-  // 8) 지도 핀·동선·프리뷰 카드 동기화 (팬/줌 절대 유지)
   const filtered = getFilteredPlaces(store.state);
   syncMapSearchCountBanner(filtered.length);
   placesMap.sync(store.state, filtered);
@@ -180,14 +264,13 @@ function patchMountedPlacesMapChrome(nextHtml) {
 
 function syncPinModalState() {
   if (store.state.pinRequired && !currentModalOpen) {
-    openModal(renderPinPromptModal(store.state.pinError));
+    openModal(renderPinPromptModal(store.state.pinError), { pushHistory: false });
   } else if (!store.state.pinRequired && modalRoot.querySelector('[data-form="submit-pin"]')) {
-    closeModal();
+    closeModal({ fromPopstate: true });
   }
 }
 
 function render() {
-  // 한글 IME 조합 중에는 어떤 입력창도 갈아끼우지 않도록 리렌더 보류
   if (isComposing) {
     pendingDeferredRender = true;
     return;
@@ -200,7 +283,6 @@ function render() {
     store.state.ui.activeTab === 'restaurants' &&
     store.state.ui.placeViewMode === 'map';
 
-  // 장소 지도 모드가 이미 마운트된 경우: 지도 캔버스(팬/줌)와 검색창을 절대 파괴하지 않고 부분 갱신
   if (isPlacesMapActive && placesMap.isMountedIn(appRoot)) {
     const nextHtml = renderApp(store.state, { codeGsText, codeGsLoaded });
     patchMountedPlacesMapChrome(nextHtml);
@@ -209,10 +291,8 @@ function render() {
     return;
   }
 
-  // 장소 검색창에 포커스가 있을 때(백그라운드 5초 폴링 포함)는 검색 <input>을 교체하지 않고 결과 영역만 부분 갱신
   if (isPlaceSearch && store.state.ui.activeTab === 'restaurants' && document.getElementById('places-results-region')) {
     updatePlacesResultsOnly();
-    // 헤더 동기화 배지만 가볍게 갱신 (lastRenderedHtml은 유지해 포커스 해제 후 전체 정합성 보장)
     const nextHtml = renderApp(store.state, { codeGsText, codeGsLoaded });
     const temp = document.createElement('div');
     temp.innerHTML = nextHtml;
@@ -238,7 +318,6 @@ function render() {
       placesMap.unmount({ preserveView: true });
     }
 
-    // 체크리스트 빠른 입력창 / 별명 입력창 포커스 및 스크롤 위치 보존
     const prevScrollY = window.scrollY;
     const prevHorizontalScrolls = Array.from(
       appRoot.querySelectorAll('.filter-pills, .segmented-control')
@@ -252,7 +331,6 @@ function render() {
     appRoot.innerHTML = nextHtml;
     lastRenderedHtml = nextHtml;
 
-    // 가로 필터/세그먼트 바 스크롤 위치 복원
     const nextHorizontalEls = appRoot.querySelectorAll('.filter-pills, .segmented-control');
     nextHorizontalEls.forEach((el, idx) => {
       if (prevHorizontalScrolls[idx]) {
@@ -260,7 +338,6 @@ function render() {
       }
     });
 
-    // 세로 스크롤 위치가 리렌더로 튀지 않도록 복원
     if (!currentModalOpen && Math.abs(window.scrollY - prevScrollY) > 1) {
       window.scrollTo({ top: prevScrollY, behavior: 'instant' });
     }
@@ -284,7 +361,7 @@ function render() {
   syncPinModalState();
 }
 
-function openModal(html) {
+function openModal(html, { pushHistory = true } = {}) {
   currentModalOpen = true;
   document.body.classList.add('modal-open');
   modalRoot.innerHTML = html;
@@ -292,13 +369,101 @@ function openModal(html) {
   if (focusTarget) {
     setTimeout(() => focusTarget.focus({ preventScroll: true }), 40);
   }
+  if (pushHistory) {
+    reconcileHistoryDepth();
+  }
 }
 
-function closeModal() {
+function closeModal({ fromPopstate = false } = {}) {
+  if (!currentModalOpen) return;
   currentModalOpen = false;
   pendingConflict = null;
   document.body.classList.remove('modal-open');
   modalRoot.innerHTML = '';
+  if (!fromPopstate) {
+    reconcileHistoryDepth();
+  }
+}
+
+function switchPlaceView(view, { fromPopstate = false, focusPlaceId = '' } = {}) {
+  const nextView = view === 'map' ? 'map' : 'list';
+  const changed = store.state.ui.placeViewMode !== nextView;
+
+  if (nextView === 'list') {
+    placesMap.closePreview({ silent: true });
+  }
+
+  if (changed) {
+    store.setUI({ placeViewMode: nextView }, { silent: true });
+    document.body.classList.remove('header-compact');
+
+    appRoot.querySelectorAll('[data-action="switch-place-view"]').forEach((btn) => {
+      const isTarget = btn.getAttribute('data-view') === nextView;
+      btn.classList.toggle('active', isTarget);
+      btn.setAttribute('aria-selected', isTarget ? 'true' : 'false');
+    });
+
+    const sortControl = appRoot.querySelector('.places-sort-segmented');
+    if (sortControl) {
+      sortControl.hidden = nextView === 'map';
+    }
+
+    const region = document.getElementById('places-results-region');
+    if (region) {
+      if (nextView === 'map') {
+        region.innerHTML = renderPlacesMapShell(store.state);
+        if (focusPlaceId) {
+          placesMap.focusPlaceById(focusPlaceId);
+        }
+        placesMap.mount(region, store.state, getFilteredPlaces(store.state));
+      } else {
+        placesMap.unmount({ preserveView: true });
+        region.innerHTML = renderPlacesResults(store.state);
+      }
+    }
+    lastRenderedHtml = '';
+  } else if (nextView === 'map' && focusPlaceId) {
+    placesMap.focusPlaceById(focusPlaceId);
+  }
+
+  if (!fromPopstate) {
+    reconcileHistoryDepth();
+  }
+}
+
+function switchTab(tab, { fromPopstate = false } = {}) {
+  if (store.state.ui.activeTab === tab) {
+    document.body.classList.remove('header-compact');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+
+  if (store.state.ui.activeTab === 'restaurants' && store.state.ui.placeViewMode === 'map') {
+    placesMap.closePreview({ silent: true });
+  }
+
+  document.body.classList.remove('header-compact');
+  store.setUI({ activeTab: tab });
+  if (tab === 'setup' && !codeGsLoaded) {
+    loadCodeGsSource();
+  }
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+
+  if (!fromPopstate) {
+    reconcileHistoryDepth();
+  }
+}
+
+function triggerVotePopAnimation(placeId) {
+  requestAnimationFrame(() => {
+    const selector = `[data-action="toggle-vote"][data-id="${CSS.escape(placeId)}"]`;
+    document.querySelectorAll(selector).forEach((btn) => {
+      btn.classList.remove('is-popping');
+      void btn.offsetWidth;
+      btn.classList.add('is-popping');
+      setTimeout(() => btn.classList.remove('is-popping'), 380);
+    });
+  });
 }
 
 async function copyToClipboard(text, successMsg) {
@@ -393,8 +558,8 @@ function applyMapShareToForm(form, rawText, { clearPasteBox = true } = {}) {
 
   if (previewEl && (parsed.placeName || parsed.address)) {
     const summaryParts = [];
-    if (parsed.placeName) summaryParts.push(`📍 ${parsed.placeName}`);
-    if (inferredCatMeta) summaryParts.push(`${inferredCatMeta.icon} ${inferredCatMeta.label}`);
+    if (parsed.placeName) summaryParts.push(parsed.placeName);
+    if (inferredCatMeta) summaryParts.push(inferredCatMeta.label);
     if (parsed.address) summaryParts.push(parsed.address);
     previewEl.textContent = summaryParts.join(' · ');
     previewEl.classList.add('is-visible');
@@ -402,7 +567,7 @@ function applyMapShareToForm(form, rawText, { clearPasteBox = true } = {}) {
 
   const label = filledParts.length > 0 ? filledParts.join('·') : '지도 정보';
   if (statusEl) {
-    statusEl.textContent = `✅ ${label} 자동 입력 완료!`;
+    statusEl.textContent = `${label} 자동 입력 완료`;
     statusEl.classList.add('is-visible');
   }
 
@@ -417,9 +582,82 @@ function applyMapShareToForm(form, rawText, { clearPasteBox = true } = {}) {
     }
   }
 
-  showToast(`✅ ${label} 자동 입력 완료!`, 'success');
+  showToast(`${label} 자동 입력 완료`, 'success');
   return true;
 }
+
+/* ===========================
+ * Apple-Style Back Navigation (popstate)
+ * =========================== */
+
+window.addEventListener('popstate', () => {
+  if (programmaticPopPending) {
+    programmaticPopPending = false;
+    clearTimeout(programmaticPopTimer);
+    return;
+  }
+
+  navDepth = Math.max(0, navDepth - 1);
+
+  const action = resolveBackNavigation({
+    modalOpen: currentModalOpen,
+    pinRequired: store.state.pinRequired,
+    activeTab: store.state.ui.activeTab,
+    placeViewMode: store.state.ui.placeViewMode,
+    mapPreviewOpen: placesMap.hasOpenPreview()
+  });
+
+  switch (action) {
+    case 'close-modal':
+      closeModal({ fromPopstate: true });
+      break;
+    case 'close-map-preview':
+      placesMap.closePreview({ silent: true });
+      break;
+    case 'exit-map-view':
+      switchPlaceView('list', { fromPopstate: true });
+      break;
+    case 'go-home-tab':
+      switchTab('schedule', { fromPopstate: true });
+      break;
+    default:
+      // 홈 탭 + 모달 없음 -> 네이티브 뒤로가기 허용 (종료 팝업 없음)
+      break;
+  }
+});
+
+/* ===========================
+ * Scroll-Aware Compact Header (Zero Jitter)
+ * =========================== */
+
+let lastScrollY = 0;
+let scrollTicking = false;
+
+window.addEventListener('scroll', () => {
+  if (scrollTicking) return;
+  scrollTicking = true;
+  requestAnimationFrame(() => {
+    scrollTicking = false;
+    const y = window.scrollY || 0;
+    const scrollableDistance = document.documentElement.scrollHeight - window.innerHeight;
+    const isMapMode = store.state.ui.activeTab === 'restaurants' && store.state.ui.placeViewMode === 'map';
+
+    if (isMapMode || scrollableDistance < 140) {
+      document.body.classList.remove('header-compact');
+      lastScrollY = y;
+      return;
+    }
+
+    if (y <= 20) {
+      document.body.classList.remove('header-compact');
+    } else if (y > 60 && y - lastScrollY > 6) {
+      document.body.classList.add('header-compact');
+    } else if (lastScrollY - y > 18) {
+      document.body.classList.remove('header-compact');
+    }
+    lastScrollY = y;
+  });
+}, { passive: true });
 
 /* ===========================
  * Click Event Delegation
@@ -429,7 +667,6 @@ document.addEventListener('click', async (event) => {
   const stopEl = event.target.closest('[data-stop-prop="1"]');
   const actionEl = event.target.closest('[data-action]');
 
-  // 모달 배경 클릭 시 닫기
   if (event.target.matches('[data-modal-backdrop="1"]')) {
     closeModal();
     return;
@@ -437,7 +674,6 @@ document.addEventListener('click', async (event) => {
 
   if (!actionEl) return;
 
-  // 링크 클릭(네이버/카카오맵)이면 카드 편집으로 버블링 방지
   if (stopEl && stopEl.tagName === 'A') {
     return;
   }
@@ -450,11 +686,25 @@ document.addEventListener('click', async (event) => {
   switch (action) {
     case 'switch-tab': {
       const tab = actionEl.getAttribute('data-tab');
-      store.setUI({ activeTab: tab });
-      if (tab === 'setup' && !codeGsLoaded) {
-        loadCodeGsSource();
+      switchTab(tab);
+      break;
+    }
+
+    case 'quick-add': {
+      const activeTab = store.state.ui.activeTab;
+      if (activeTab === 'restaurants') {
+        openModal(renderRestaurantModal(null, store.state.ui.slotFilter, { autoAdd: getMapAutoAddPref() }));
+      } else if (activeTab === 'checklist') {
+        const input = appRoot.querySelector('[data-form="quick-checklist"] input[name="text"]');
+        if (input) {
+          input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          setTimeout(() => input.focus({ preventScroll: true }), 120);
+        }
+      } else {
+        const { tripDays, startDate } = getTripMetaContext();
+        const day = store.state.ui.dayFilter === 'all' ? 1 : Number(store.state.ui.dayFilter) || 1;
+        openModal(renderScheduleModal(null, day, tripDays, startDate));
       }
-      window.scrollTo({ top: 0, behavior: 'smooth' });
       break;
     }
 
@@ -466,32 +716,18 @@ document.addEventListener('click', async (event) => {
 
     case 'switch-place-view': {
       const view = actionEl.getAttribute('data-view') === 'map' ? 'map' : 'list';
-      if (store.state.ui.placeViewMode === view) break;
+      switchPlaceView(view);
+      break;
+    }
 
-      store.setUI({ placeViewMode: view }, { silent: true });
-
-      appRoot.querySelectorAll('[data-action="switch-place-view"]').forEach((btn) => {
-        const isTarget = btn.getAttribute('data-view') === view;
-        btn.classList.toggle('active', isTarget);
-        btn.setAttribute('aria-selected', isTarget ? 'true' : 'false');
-      });
-
-      const sortControl = appRoot.querySelector('.places-sort-segmented');
-      if (sortControl) {
-        sortControl.hidden = view === 'map';
-      }
-
+    case 'focus-place-on-map': {
+      const id = actionEl.getAttribute('data-id');
+      if (!id) break;
+      switchPlaceView('map', { focusPlaceId: id });
       const region = document.getElementById('places-results-region');
       if (region) {
-        if (view === 'map') {
-          region.innerHTML = renderPlacesMapShell(store.state);
-          placesMap.mount(region, store.state, getFilteredPlaces(store.state));
-        } else {
-          placesMap.unmount({ preserveView: true });
-          region.innerHTML = renderPlacesResults(store.state);
-        }
+        region.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
-      lastRenderedHtml = '';
       break;
     }
 
@@ -502,7 +738,7 @@ document.addEventListener('click', async (event) => {
 
     case 'map-toggle-route': {
       const isOn = placesMap.toggleRoute();
-      showToast(isOn ? '일차별 동선을 지도에 표시했어요!' : '동선 표시를 껐어요.', 'default');
+      showToast(isOn ? '일차별 동선을 지도에 표시했어요.' : '동선 표시를 껐어요.', 'default');
       break;
     }
 
@@ -552,7 +788,7 @@ document.addEventListener('click', async (event) => {
     case 'pick-nickname': {
       const name = actionEl.getAttribute('data-name');
       store.setUserName(name, { hideBar: true });
-      showToast(`'${name}'님으로 설정되었어요!`, 'success');
+      showToast(`'${name}'님으로 설정했어요.`, 'success');
       break;
     }
 
@@ -560,7 +796,7 @@ document.addEventListener('click', async (event) => {
       const name = actionEl.getAttribute('data-name');
       store.setUserName(name, { hideBar: true });
       closeModal();
-      showToast(`'${name}'님으로 변경했어요!`, 'success');
+      showToast(`'${name}'님으로 변경했어요.`, 'success');
       break;
     }
 
@@ -581,29 +817,33 @@ document.addEventListener('click', async (event) => {
 
     case 'refresh-now': {
       const res = await store.syncNow({ forceFull: true });
-      if (res && res.ok) showToast('최신 내용으로 동기화했어요!', 'success');
+      if (res && res.ok) showToast('최신 내용으로 동기화했어요.', 'success');
       break;
     }
 
     case 'copy-share-link': {
       const url = buildShareLink(window.location.href, store.state.apiUrl, store.state.defaultApiUrl || DEFAULT_API_URL);
       const msg = store.state.mode === 'remote'
-        ? '가족 공유 링크를 복사했어요! 카톡방에 붙여넣으면 로그인 없이 바로 함께 편집돼요.'
-        : '현재 앱 주소를 복사했어요! (실시간 공유는 시트 연동 후 가능)';
+        ? '가족 공유 링크를 복사했어요.'
+        : '현재 앱 주소를 복사했어요. (실시간 공유는 시트 연동 후 가능)';
       await copyToClipboard(url, msg);
       break;
     }
 
     case 'open-schedule-modal': {
       const day = Number(actionEl.getAttribute('data-day')) || 1;
-      openModal(renderScheduleModal(null, day));
+      const { tripDays, startDate } = getTripMetaContext();
+      openModal(renderScheduleModal(null, day, tripDays, startDate));
       break;
     }
 
     case 'edit-schedule': {
       const id = actionEl.getAttribute('data-id');
       const item = store.state.data.schedule.find((s) => s.id === id);
-      if (item) openModal(renderScheduleModal(item, item.day));
+      if (item) {
+        const { tripDays, startDate } = getTripMetaContext();
+        openModal(renderScheduleModal(item, item.day, tripDays, startDate));
+      }
       break;
     }
 
@@ -613,7 +853,7 @@ document.addEventListener('click', async (event) => {
       if (res?.conflict) {
         showToast('다른 가족이 방금 수정해서 최신 내용으로 갱신했어요.', 'error');
       } else if (res?.ok) {
-        const label = res.item?.status === 'confirmed' ? '확정으로 변경했어요!' : '후보로 전환했어요!';
+        const label = res.item?.status === 'confirmed' ? '확정으로 변경했어요.' : '후보로 전환했어요.';
         showToast(label, 'success');
       }
       break;
@@ -652,7 +892,9 @@ document.addEventListener('click', async (event) => {
 
     case 'toggle-vote': {
       const id = actionEl.getAttribute('data-id');
-      const res = await store.toggleVote(id);
+      const resPromise = store.toggleVote(id);
+      triggerVotePopAnimation(id);
+      const res = await resPromise;
       if (!res?.ok) {
         showToast(res?.message || '투표 반영에 실패했어요.', 'error');
       }
@@ -673,9 +915,10 @@ document.addEventListener('click', async (event) => {
       const id = actionEl.getAttribute('data-id');
       const rest = store.state.data.restaurants.find((r) => r.id === id);
       if (rest) {
+        const { tripDays, startDate } = getTripMetaContext();
         const defaultDay = store.state.ui.dayFilter === 'all' ? 1 : Number(store.state.ui.dayFilter) || 1;
-        const draft = buildScheduleDraftFromPlace(rest, defaultDay);
-        openModal(renderScheduleModal(draft, draft.day));
+        const draft = buildScheduleDraftFromPlace(rest, Math.min(defaultDay, tripDays));
+        openModal(renderScheduleModal(draft, draft.day, tripDays, startDate));
       }
       break;
     }
@@ -735,14 +978,14 @@ document.addEventListener('click', async (event) => {
       } catch {
         const pasteBox = form.querySelector('[data-map-paste-box="1"]');
         if (pasteBox) pasteBox.focus();
-        showToast('브라우저 권한상 바로 읽을 수 없어요. 아래 입력칸을 길게 눌러 붙여넣기 해 주세요!', 'default');
+        showToast('아래 입력칸을 길게 눌러 붙여넣기 해 주세요.', 'default');
       }
       break;
     }
 
     case 'copy-code-gs': {
       const text = await loadCodeGsSource();
-      await copyToClipboard(text, 'Code.gs 전체 코드를 복사했어요! Apps Script 편집기에 붙여넣어 주세요.');
+      await copyToClipboard(text, 'Code.gs 전체 코드를 복사했어요.');
       break;
     }
 
@@ -751,11 +994,11 @@ document.addEventListener('click', async (event) => {
       const res = await store.restoreDefaultSheet();
       if (res?.ok) {
         if (window.location.hash.includes('api=')) {
-          history.replaceState(null, '', window.location.pathname + window.location.search);
+          replaceUrlPreservingHistory(window.location.pathname + window.location.search);
         }
-        showToast('기본 공유 시트로 복원했어요!', 'success');
+        showToast('기본 공유 시트로 복원했어요.', 'success');
       } else if (res?.pinRequired) {
-        openModal(renderPinPromptModal(res.message));
+        openModal(renderPinPromptModal(res.message), { pushHistory: false });
       } else {
         showToast(res?.message || '기본 시트 연결에 실패했어요.', 'error');
       }
@@ -765,7 +1008,7 @@ document.addEventListener('click', async (event) => {
     case 'disconnect-sheet': {
       closeModal();
       if (window.location.hash.includes('api=')) {
-        history.replaceState(null, '', window.location.pathname + window.location.search);
+        replaceUrlPreservingHistory(window.location.pathname + window.location.search);
       }
       await store.disconnectToDemo();
       showToast('체험 모드로 전환했어요.', 'success');
@@ -775,7 +1018,7 @@ document.addEventListener('click', async (event) => {
     case 'reset-demo': {
       if (!confirm('이 기기에 저장된 로컬 일정·장소·메모를 모두 비울까요?')) return;
       store.resetDemoData();
-      showToast('모든 로컬 데이터를 깔끔하게 비웠어요!', 'success');
+      showToast('로컬 데이터를 비웠어요.', 'success');
       break;
     }
 
@@ -801,7 +1044,7 @@ document.addEventListener('click', async (event) => {
       } else if (entity === 'checklist') {
         res = await store.upsertChecklist(myDraft, { force: true });
       }
-      if (res?.ok) showToast('내 내용으로 덮어써서 저장했어요!', 'success');
+      if (res?.ok) showToast('내 내용으로 덮어써서 저장했어요.', 'success');
       else showToast(res?.message || '저장에 실패했어요.', 'error');
       break;
     }
@@ -830,7 +1073,7 @@ document.addEventListener('submit', async (event) => {
       const nick = String(fd.get('nickname') || '').trim();
       if (!nick) return;
       store.setUserName(nick, { hideBar: true });
-      showToast(`'${nick}'님으로 설정되었어요!`, 'success');
+      showToast(`'${nick}'님으로 설정했어요.`, 'success');
       break;
     }
 
@@ -839,18 +1082,25 @@ document.addEventListener('submit', async (event) => {
       if (!nick) return;
       store.setUserName(nick, { hideBar: true });
       closeModal();
-      showToast(`'${nick}'님으로 변경했어요!`, 'success');
+      showToast(`'${nick}'님으로 변경했어요.`, 'success');
       break;
     }
 
     case 'save-meta': {
+      const startDate = normalizeDate(fd.get('startDate'));
+      const endDate = normalizeDate(fd.get('endDate'));
+      let days = clampTripDays(fd.get('days') || DEFAULT_TRIP_DAYS);
+      if (startDate && endDate) {
+        days = calculateTripDaysFromRange(startDate, endDate, days);
+      }
       const meta = {
-        title: String(fd.get('title') || '').trim() || '우리 가족 2박 3일 여행',
-        startDate: normalizeDate(fd.get('startDate')),
+        title: String(fd.get('title') || '').trim() || '우리 가족 여행',
+        startDate,
+        days,
         notice: String(fd.get('notice') || '').trim()
       };
       closeModal();
-      showToast('여행 정보를 반영했어요!', 'success');
+      showToast('여행 정보를 반영했어요.', 'success');
       const res = await store.saveMeta(meta);
       if (!res?.ok) showToast(res?.message || '저장에 실패해 이전 상태로 되돌렸어요.', 'error');
       break;
@@ -871,7 +1121,7 @@ document.addEventListener('submit', async (event) => {
       }
       const item = {
         id: id || undefined,
-        day: Number(fd.get('day')) || 1,
+        day: clampTripDays(fd.get('day') || 1, 1),
         time: normalizeTime(fd.get('time')) || '10:00',
         category: String(fd.get('category') || 'tour'),
         status: String(fd.get('status') || 'confirmed'),
@@ -885,7 +1135,7 @@ document.addEventListener('submit', async (event) => {
         return;
       }
       closeModal();
-      showToast(id ? '일정을 수정했어요!' : '새 일정을 추가했어요!', 'success');
+      showToast(id ? '일정을 수정했어요.' : '새 일정을 추가했어요.', 'success');
       const res = await store.upsertSchedule(item, { expectedVersion });
       if (res?.conflict) {
         pendingConflict = { entity: 'schedule', latestItem: res.latestItem, myDraft: item };
@@ -942,9 +1192,9 @@ document.addEventListener('submit', async (event) => {
       closeModal();
       if (!id && wasAutoAdded) {
         const catMeta = getPlaceCategoryMeta(item.slot);
-        showToast(`✨ '${item.name}' (${catMeta.icon} ${catMeta.label}) 바로 추가했어요!`, 'success');
+        showToast(`'${item.name}' (${catMeta.label}) 바로 추가했어요.`, 'success');
       } else {
-        showToast(id ? '장소 정보를 수정했어요!' : '새 장소를 추가했어요!', 'success');
+        showToast(id ? '장소 정보를 수정했어요.' : '새 장소를 추가했어요.', 'success');
       }
       const res = await store.upsertRestaurant(item, { expectedVersion });
       if (res?.conflict) {
@@ -959,14 +1209,15 @@ document.addEventListener('submit', async (event) => {
     case 'confirm-promote': {
       const payload = {
         restaurantId: String(fd.get('restaurantId') || ''),
-        day: Number(fd.get('day')) || 1,
+        day: clampTripDays(fd.get('day') || 1, 1),
         time: String(fd.get('time') || '12:30'),
         title: String(fd.get('title') || '').trim(),
         memo: String(fd.get('memo') || '').trim()
       };
       closeModal();
       store.setUI({ activeTab: 'schedule', dayFilter: payload.day });
-      showToast(`${payload.day}일차 확정 일정에 반영했어요!`, 'success');
+      reconcileHistoryDepth();
+      showToast(`${payload.day}일차 확정 일정에 반영했어요.`, 'success');
       const res = await store.promoteRestaurantToSchedule(payload);
       if (!res?.ok) {
         showToast(res?.message || '일정 반영에 실패해 이전 상태로 되돌렸어요.', 'error');
@@ -996,7 +1247,7 @@ document.addEventListener('submit', async (event) => {
       };
       if (!item.text) return;
       closeModal();
-      showToast('메모를 수정했어요!', 'success');
+      showToast('메모를 수정했어요.', 'success');
       const res = await store.upsertChecklist(item, { expectedVersion });
       if (res?.conflict) {
         pendingConflict = { entity: 'checklist', latestItem: res.latestItem, myDraft: item };
@@ -1019,15 +1270,15 @@ document.addEventListener('submit', async (event) => {
       if (res?.ok) {
         const isDefault = Boolean(store.state.defaultApiUrl && apiUrl === store.state.defaultApiUrl);
         if (isDefault) {
-          history.replaceState(null, '', window.location.pathname + window.location.search);
+          replaceUrlPreservingHistory(window.location.pathname + window.location.search);
         } else {
           const shareHash = `#api=${encodeURIComponent(apiUrl)}`;
-          history.replaceState(null, '', window.location.pathname + window.location.search + shareHash);
+          replaceUrlPreservingHistory(window.location.pathname + window.location.search + shareHash);
         }
-        showToast('구글 시트 연결 완료! 이제 가족과 실시간 동기화됩니다.', 'success');
-        store.setUI({ activeTab: 'schedule' });
+        showToast('구글 시트 연결 완료. 실시간 동기화가 시작됩니다.', 'success');
+        switchTab('schedule');
       } else if (res?.pinRequired) {
-        openModal(renderPinPromptModal(res.message));
+        openModal(renderPinPromptModal(res.message), { pushHistory: false });
       } else {
         showToast(res?.message || '연결에 실패했어요.', 'error');
       }
@@ -1038,7 +1289,7 @@ document.addEventListener('submit', async (event) => {
       const newPin = String(fd.get('newPin') || '').trim();
       const res = await store.saveMeta({ pin: newPin }, { pinChanged: true });
       if (res?.ok) {
-        showToast(newPin ? '가족 PIN 보호를 설정했어요!' : '가족 PIN 보호를 해제했어요 (링크 클릭 즉시 입장).', 'success');
+        showToast(newPin ? '가족 PIN 보호를 설정했어요.' : '가족 PIN 보호를 해제했어요.', 'success');
       } else {
         showToast(res?.message || 'PIN 변경에 실패했어요.', 'error');
       }
@@ -1050,17 +1301,17 @@ document.addEventListener('submit', async (event) => {
       store.setPin(pin);
       const res = await store.syncNow({ forceFull: true });
       if (res?.ok) {
-        closeModal();
-        showToast('가족 여행 플래너에 입장했어요!', 'success');
+        closeModal({ fromPopstate: true });
+        showToast('가족 여행 플래너에 입장했어요.', 'success');
       } else {
-        openModal(renderPinPromptModal(res?.message || '비밀번호가 일치하지 않습니다.'));
+        openModal(renderPinPromptModal(res?.message || '비밀번호가 일치하지 않습니다.'), { pushHistory: false });
       }
       break;
     }
   }
 });
 
-// 지도 공유 문구 자동 파싱 (전용 붙여넣기 박스 + 장소/식당/지도 링크 입력칸 모두 지원)
+// 지도 공유 문구 자동 파싱
 document.addEventListener('paste', (event) => {
   const target = event.target;
   if (!target || !(target.matches('[data-map-paste-box="1"], [data-map-smart-field]'))) return;
@@ -1072,7 +1323,6 @@ document.addEventListener('paste', (event) => {
   const parsed = parseMapShareText(text);
   if (!parsed.isMapShare) return;
 
-  // 순수 URL만 지도 링크 칸에 붙여넣은 경우는 자연스럽게 URL만 입력되도록 허용하되 상태 안내 표시
   event.preventDefault();
   applyMapShareToForm(form, text, { clearPasteBox: true });
 });
@@ -1099,7 +1349,6 @@ document.addEventListener('input', (event) => {
   if (!target) return;
 
   if (target.matches('[data-action-input="place-search"]')) {
-    // 검색 <input> DOM을 교체하지 않고 결과 영역(#places-results-region)만 부분 갱신 (한글 IME 조합 완벽 보존)
     store.setUI({ placeSearch: target.value }, { silent: true });
     updatePlacesResultsOnly();
     return;
@@ -1111,7 +1360,6 @@ document.addEventListener('input', (event) => {
   const val = target.value || '';
   if (!val.trim()) return;
 
-  // 멀티라인 또는 [네이버지도]/[카카오맵] 헤더가 들어온 경우 즉시 자동 분리
   if (target.matches('[data-map-paste-box="1"]') || /\n|\[네이버지도\]|\[카카오맵\]/i.test(val)) {
     const parsed = parseMapShareText(val);
     if (parsed.isMapShare && (parsed.mapUrl || parsed.placeName)) {
@@ -1120,19 +1368,49 @@ document.addEventListener('input', (event) => {
   }
 });
 
-// 자동 추가 토글 저장 및 수동 분류 선택 감지
+// 자동 추가 토글, 수동 분류 감지, 여행 기간(시작일 <-> 종료일 <-> 일수) 자동 연동
 document.addEventListener('change', (event) => {
   const target = event.target;
   if (!target) return;
+
   if (target.matches('[data-map-auto-add="1"]')) {
     setMapAutoAddPref(Boolean(target.checked));
     if (target.checked) {
-      showToast('이제 지도 문구를 붙여넣으면 바로 장소가 추가돼요!', 'default');
+      showToast('이제 지도 문구를 붙여넣으면 바로 장소가 추가돼요.', 'default');
     }
     return;
   }
+
   const form = target.closest('form[data-form]');
   if (!form) return;
+
+  if (form.getAttribute('data-form') === 'save-meta') {
+    const startInput = form.querySelector('[data-meta-date="start"]');
+    const endInput = form.querySelector('[data-meta-date="end"]');
+    const daysSelect = form.querySelector('[data-meta-days="1"]');
+    if (startInput && endInput && daysSelect) {
+      const startVal = normalizeDate(startInput.value);
+      if (target === startInput) {
+        endInput.min = startVal || '';
+        const days = clampTripDays(daysSelect.value);
+        endInput.value = startVal ? calculateEndDate(startVal, days) : '';
+      } else if (target === daysSelect) {
+        const days = clampTripDays(daysSelect.value);
+        if (startVal) {
+          endInput.value = calculateEndDate(startVal, days);
+        }
+      } else if (target === endInput) {
+        const endVal = normalizeDate(endInput.value);
+        if (startVal && endVal) {
+          const days = calculateTripDaysFromRange(startVal, endVal, clampTripDays(daysSelect.value));
+          daysSelect.value = String(days);
+          endInput.value = calculateEndDate(startVal, days);
+        }
+      }
+    }
+    return;
+  }
+
   if (target.matches('select[name="slot"]')) {
     form.dataset.slotManual = '1';
   } else if (target.matches('select[name="category"]')) {
@@ -1164,11 +1442,12 @@ window.addEventListener('hashchange', async () => {
   if (store.applyShareHash(window.location.hash)) {
     await store.syncNow({ forceFull: true });
     store.startPolling();
-    showToast('공유된 가족 시트에 자동 연결되었어요!', 'success');
+    showToast('공유된 가족 시트에 자동 연결되었어요.', 'success');
   }
 });
 
-// 초기 부트스트랩
+// 초기 부트스트랩 (6번 요구사항: 새 실행 시 항상 홈 탭 'schedule'에서 시작)
+initHistoryBase();
 store.subscribe(render);
 render();
 store.init(window.location.hash).then(() => {

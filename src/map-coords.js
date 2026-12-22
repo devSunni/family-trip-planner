@@ -4,8 +4,13 @@
  * 일차별 동선 폴리라인 정렬 유틸리티
  */
 
-import { normalizeTime, getScheduledDaysForPlace } from './constants.js?v=9';
-import { extractFirstUrl } from './share.js?v=9';
+import {
+  DEFAULT_TRIP_DAYS,
+  clampTripDays,
+  normalizeTime,
+  getScheduledDaysForPlace
+} from './constants.js?v=10';
+import { extractFirstUrl } from './share.js?v=10';
 
 export const GEOCODE_CACHE_KEY = 'ftp_geocode_cache_v1';
 const GEOCODE_MISS_TTL_MS = 10 * 60 * 1000; // 10분
@@ -13,8 +18,27 @@ const GEOCODE_MISS_TTL_MS = 10 * 60 * 1000; // 10분
 export const DAY_ROUTE_COLORS = {
   1: '#007AFF', // Apple Blue
   2: '#34C759', // Apple Green
-  3: '#FF9500'  // Apple Orange
+  3: '#FF9500', // Apple Orange
+  4: '#AF52DE', // Apple Purple
+  5: '#FF2D55', // Apple Pink
+  6: '#5856D6', // Apple Indigo
+  7: '#32ADE6'  // Apple Cyan
 };
+
+const DAY_ROUTE_PALETTE = [
+  '#007AFF',
+  '#34C759',
+  '#FF9500',
+  '#AF52DE',
+  '#FF2D55',
+  '#5856D6',
+  '#32ADE6'
+];
+
+export function getDayRouteColor(day) {
+  const idx = Math.max(1, Number(day) || 1) - 1;
+  return DAY_ROUTE_PALETTE[idx % DAY_ROUTE_PALETTE.length];
+}
 
 export const BUNDLED_PLACE_COORDS = [
   { name: '교리김밥보문점', sid: '1388331037', lat: 35.84385, lng: 129.2861297, address: '경북 경주시 보문로 422' },
@@ -413,13 +437,20 @@ export async function geocodePlace(place, { fetchImpl, storage, delayMs = 450 } 
 }
 
 /**
- * 일차별(1~3일차) 일정 시간순 동선 폴리라인 데이터 생성
+ * 일차별(1~N일차) 일정 시간순 동선 폴리라인 데이터 생성
  * resolveCoordsFn: (itemOrPlace) => { lat, lng, approx } | null
  */
-export function buildDayRoutePolylines(scheduleList, placesList = [], resolveCoordsFn = resolvePlaceCoordsSync) {
+export function buildDayRoutePolylines(
+  scheduleList,
+  placesList = [],
+  resolveCoordsFn = resolvePlaceCoordsSync,
+  tripDays = DEFAULT_TRIP_DAYS
+) {
   const schedules = Array.isArray(scheduleList) ? scheduleList : [];
   const places = Array.isArray(placesList) ? placesList : [];
-  const days = [1, 2, 3];
+  const maxScheduleDay = schedules.reduce((m, s) => Math.max(m, Number(s.day) || 1), 1);
+  const totalDays = clampTripDays(Math.max(clampTripDays(tripDays), maxScheduleDay));
+  const days = Array.from({ length: totalDays }, (_, i) => i + 1);
 
   const findMatchingPlace = (sch) => {
     const schUrl = extractFirstUrl(sch.mapUrl);
@@ -481,7 +512,7 @@ export function buildDayRoutePolylines(scheduleList, placesList = [], resolveCoo
     return {
       day,
       label: `${day}일차`,
-      color: DAY_ROUTE_COLORS[day] || '#007AFF',
+      color: getDayRouteColor(day),
       stops,
       latLngs: stops.map((s) => [s.lat, s.lng])
     };

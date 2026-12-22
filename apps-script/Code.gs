@@ -243,8 +243,12 @@ function handleSaveMeta_(ss, payload, user) {
     notice: metaInput.notice !== undefined ? sanitizeText_(metaInput.notice, 500) : existing.publicMeta.notice
   };
 
+  if (metaInput.days !== undefined && metaInput.days !== null && metaInput.days !== '') {
+    updates.days = String(clampDay_(metaInput.days));
+  }
+
   if (!updates.title) {
-    updates.title = '우리 가족 2박 3일 여행';
+    updates.title = '우리 가족 여행';
   }
 
   var newPin = existing.pin;
@@ -655,15 +659,20 @@ function readMeta_(ss) {
     }
   }
 
+  var publicMeta = {
+    title: map.title || '우리 가족 여행',
+    startDate: map.startDate || '',
+    notice: map.notice || '',
+    updatedAt: latestUpdatedAt,
+    updatedBy: latestUpdatedBy
+  };
+  if (map.days !== undefined && map.days !== '') {
+    publicMeta.days = clampDay_(map.days);
+  }
+
   return {
     pin: map.pin || '',
-    publicMeta: {
-      title: map.title || '우리 가족 2박 3일 여행',
-      startDate: map.startDate || '',
-      notice: map.notice || '',
-      updatedAt: latestUpdatedAt,
-      updatedBy: latestUpdatedBy
-    }
+    publicMeta: publicMeta
   };
 }
 
@@ -988,10 +997,10 @@ function nowIso_() {
 }
 
 function clampDay_(d) {
-  var n = Number(d);
-  if (n === 2) return 2;
-  if (n === 3) return 3;
-  return 1;
+  var n = Math.round(Number(d));
+  if (isNaN(n) || n < 1) return 1;
+  if (n > 14) return 14;
+  return n;
 }
 
 function sanitizeText_(val, maxLen) {
