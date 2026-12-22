@@ -114,7 +114,7 @@ export function getScheduledDaysForPlace(place, scheduleList) {
       const schPlace = String(item.place || '').trim().toLowerCase();
       const schTitle = String(item.title || '').trim().toLowerCase();
       if (
-        (schPlace && (schPlace === placeName || schPlace.includes(placeName) || placeName.includes(schPlace))) ||
+        (schPlace && (schPlace === placeName || schPlace.includes(placeName))) ||
         (schTitle && (schTitle === placeName || schTitle.includes(placeName)))
       ) {
         days.add(Number(item.day) || 1);

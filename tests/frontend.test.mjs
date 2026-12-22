@@ -161,6 +161,13 @@ test('장소 탭 분류 매핑(Restaurants 시트 호환), 일정 반영 상태 
     { day: 2, title: '불국사 관람', place: '불국사', mapUrl: 'https://naver.me/bulguksa' }
   ]);
   assert.deepEqual(days, [2]);
+
+  // 넓은 지역명('황리단길') 일정이 '교동집밥 경주황리단길본점'을 오탐하지 않아야 함
+  const falsePositiveCheck = getScheduledDaysForPlace(
+    { name: '교동집밥 경주황리단길본점', mapUrl: 'https://naver.me/gyodong' },
+    [{ day: 1, title: '점심', place: '황리단길', mapUrl: 'https://naver.me/hwangridangil' }]
+  );
+  assert.deepEqual(falsePositiveCheck, []);
 });
 
 test('AppsScriptClient: CORS-safe text/plain 헤더 사용 및 일시적 락/네트워크 오류 3회 자동 재시도', async () => {

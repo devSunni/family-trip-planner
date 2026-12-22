@@ -26,8 +26,8 @@ import {
   isDirectKakaoUrl,
   buildNaverMapUrl,
   buildKakaoMapUrl
-} from './constants.js?v=4';
-import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=4';
+} from './constants.js?v=5';
+import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=5';
 
 export function showToast(message, type = 'default') {
   const root = document.getElementById('toast-root');
