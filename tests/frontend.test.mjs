@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 
 import {
   buildShareLink,
   parseShareHash,
+  parseShareHashParams,
+  normalizeTripId,
+  getTripCacheKey,
   isValidAppsScriptUrl,
   escapeHtml,
   extractFirstUrl,
@@ -30,6 +33,8 @@ import {
   formatTripDateRange,
   buildNaverMapUrl,
   buildKakaoMapUrl,
+  buildGoogleMapUrl,
+  isDirectGoogleUrl,
   getPlaceCategoryGroup,
   getScheduledDaysForPlace,
   buildScheduleDraftFromPlace
@@ -48,6 +53,8 @@ import {
   BUNDLED_PLACE_COORDS,
   GEOCODE_CACHE_KEY,
   extractNaverPlaceId,
+  extractLatLngFromMapUrl,
+  isKoreanCoord,
   normalizePlaceName,
   lookupBundledCoords,
   extractAddressFromMemo,
@@ -56,7 +63,7 @@ import {
   resolvePlaceCoordsSync,
   buildDayRoutePolylines
 } from '../src/map-coords.js';
-import { renderMapPreviewCard } from '../src/map.js';
+import { renderMapPreviewCard, shouldUseGlobalBasemap } from '../src/map.js';
 
 test('가족 공유 링크: 기본 시트는 짧은 주소 반환, 커스텀 시트는 #api=... 인코딩(PIN 미포함)', () => {
   const customApiUrl = 'https://script.google.com/macros/s/AKfycbx12345/exec';
@@ -373,7 +380,7 @@ test('UI 라벨 일관성 및 Smart Paste 모달 마크업 검증: 장소 용어
   assert.ok(!modalHtml.includes('식당 추가'), '모달에 "식당 추가" 문구가 없어야 함');
   assert.ok(!modalHtml.includes('식당 투표'), '모달에 "식당 투표" 문구가 없어야 함');
   assert.match(modalHtml, /<h2 class="modal-title">장소 추가<\/h2>/);
-  assert.match(modalHtml, /네이버·카카오지도에서 복사한 내용을 붙여넣으세요/);
+  assert.match(modalHtml, /네이버·카카오·구글지도에서 복사한 내용을 붙여넣으세요/);
   assert.match(modalHtml, /클립보드 붙여넣기/);
   assert.match(modalHtml, /붙여넣으면 바로 추가/);
   assert.match(modalHtml, /붙여넣은 장소 바로 추가/);
@@ -381,8 +388,9 @@ test('UI 라벨 일관성 및 Smart Paste 모달 마크업 검증: 장소 용어
 
   const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.ok(!indexHtml.includes('식당 투표'), 'index.html에 "식당 투표" 문구가 없어야 함');
-  assert.match(indexHtml, /styles\.css\?v=10/);
-  assert.match(indexHtml, /src\/main\.js\?v=10/);
+  assert.match(indexHtml, /styles\.css\?v=11/);
+  assert.match(indexHtml, /src\/main\.js\?v=11/);
+  assert.match(indexHtml, /icon-180\.png\?v=11/);
   assert.match(indexHtml, /leaflet@1\.9\.4|leaflet\/1\.9\.4/);
   assert.match(indexHtml, /theme-color" content="#F7F7F8"/);
 
@@ -954,8 +962,202 @@ test('새 실행 시 항상 홈 탭(일정)에서 시작 & Apple × Threads 미�
     assert.ok(!decorativeEmojiRe.test(html), `${tab} 탭 UI 크롬에 장식용 이모지가 남아 있으면 안 됨`);
     if (tab === 'restaurants') {
       assert.match(html, /data-action="focus-place-on-map"/, '장소 목록 카드에 지도 보기 점프 버튼이 있어야 함');
+      assert.match(html, /구글맵/, '장소 목록 카드에 구글맵 버튼이 있어야 함');
+    }
+    if (tab === 'schedule') {
+      assert.match(html, /구글맵/, '일정 카드에 구글맵 버튼이 있어야 함');
+    }
+    if (tab === 'setup') {
+      assert.match(html, /여행 분리 · 관리/, '설정 탭에 여행 분리 관리 섹션이 있어야 함');
     }
   }
 
   freshStore.stopPolling();
+});
+
+test('타이포그래피 앱 아이콘: icon.svg + icon-180.png + icon-512.png 존재 및 manifest/HTML 연결 검증', () => {
+  const svgUrl = new URL('../icon.svg', import.meta.url);
+  const png180Url = new URL('../icon-180.png', import.meta.url);
+  const png512Url = new URL('../icon-512.png', import.meta.url);
+  const manifestUrl = new URL('../manifest.webmanifest', import.meta.url);
+
+  assert.equal(existsSync(svgUrl), true);
+  assert.equal(existsSync(png180Url), true, 'iOS 홈 화면용 icon-180.png 파일이 존재해야 함');
+  assert.equal(existsSync(png512Url), true, 'PWA용 icon-512.png 파일이 존재해야 함');
+
+  const svgText = readFileSync(svgUrl, 'utf8');
+  assert.match(svgText, />여행</, 'icon.svg는 타이포그래피 문자 "여행"을 포함해야 함');
+
+  // PNG 시그니처 및 IHDR 크기(180x180, 512x512) 검증
+  const buf180 = readFileSync(png180Url);
+  assert.equal(buf180.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.equal(buf180.readUInt32BE(16), 180);
+  assert.equal(buf180.readUInt32BE(20), 180);
+
+  const buf512 = readFileSync(png512Url);
+  assert.equal(buf512.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.equal(buf512.readUInt32BE(16), 512);
+  assert.equal(buf512.readUInt32BE(20), 512);
+
+  const manifest = JSON.parse(readFileSync(manifestUrl, 'utf8'));
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon-180.png') && i.sizes === '180x180'));
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon-512.png') && i.sizes === '512x512'));
+});
+
+test('구글맵 지원 & 해외여행 대응: URL 생성, 공유 문구 파싱, 좌표 추출, 글로벌 지오코딩 & 글로벌 타일 판별', async () => {
+  // 1) 구글맵 URL 생성 및 직접 링크 감지
+  assert.equal(isDirectGoogleUrl('https://maps.app.goo.gl/abc123'), true);
+  assert.equal(isDirectGoogleUrl('https://www.google.com/maps/place/Senso-ji/@35.71476,139.79665,17z'), true);
+  assert.equal(isDirectGoogleUrl('https://naver.me/xyz'), false);
+
+  assert.equal(
+    buildGoogleMapUrl('도쿄타워', 'https://maps.app.goo.gl/abc123'),
+    'https://maps.app.goo.gl/abc123'
+  );
+  assert.equal(
+    buildGoogleMapUrl('Senso-ji Tokyo', ''),
+    'https://www.google.com/maps/search/?api=1&query=Senso-ji%20Tokyo'
+  );
+  assert.equal(
+    buildGoogleMapUrl('', '', { lat: 35.65858, lng: 139.74543 }),
+    'https://www.google.com/maps/search/?api=1&query=35.65858%2C139.74543'
+  );
+
+  // 2) 구글맵 공유 문구 파싱 (멀티라인 & URL 단독)
+  const gShareMulti = parseMapShareText(`Ichiran Shibuya\n1-22-7 Jinnan, Shibuya City, Tokyo\nhttps://maps.app.goo.gl/tokyo123`);
+  assert.equal(gShareMulti.isMapShare, true);
+  assert.equal(gShareMulti.provider, 'google');
+  assert.equal(gShareMulti.placeName, 'Ichiran Shibuya');
+  assert.equal(gShareMulti.address, '1-22-7 Jinnan, Shibuya City, Tokyo');
+  assert.equal(gShareMulti.mapUrl, 'https://maps.app.goo.gl/tokyo123');
+
+  const gUrlOnly = parseMapShareText('https://www.google.com/maps/place/Osaka+Castle/@34.6873153,135.5262013,17z');
+  assert.equal(gUrlOnly.isMapShare, true);
+  assert.equal(gUrlOnly.provider, 'google');
+  assert.equal(gUrlOnly.placeName, 'Osaka Castle');
+
+  // 3) 구글맵 URL 내 좌표 0ms 추출
+  const urlCoords = extractLatLngFromMapUrl('https://www.google.com/maps/place/Osaka+Castle/@34.6873153,135.5262013,17z');
+  assert.ok(urlCoords);
+  assert.equal(urlCoords.lat, 34.6873153);
+  assert.equal(urlCoords.lng, 135.5262013);
+  assert.equal(urlCoords.source, 'url');
+
+  // 4) 한국 vs 해외 글로벌 타일 판별
+  assert.equal(isKoreanCoord(35.8365, 129.245), true);
+  assert.equal(shouldUseGlobalBasemap(35.8365, 129.245), false); // 경주 -> VWorld
+  assert.equal(shouldUseGlobalBasemap(35.6895, 139.6917), true);  // 도쿄 -> CartoDB Voyager
+  assert.equal(shouldUseGlobalBasemap(48.8584, 2.2945), true);    // 파리 -> CartoDB Voyager
+
+  // 5) 해외 주소/장소명 글로벌 지오코딩 쿼리 (countrycodes=kr 제한 없이 글로벌 검색)
+  const enQueries = buildGeocodeQueries({ name: 'Eiffel Tower', memo: 'Address: Champ de Mars, Paris' });
+  assert.ok(enQueries.length >= 1);
+  assert.equal(enQueries[0].countryBias, '');
+
+  const koOverseasQueries = buildGeocodeQueries({ name: '도쿄타워', memo: '' });
+  assert.ok(koOverseasQueries.some((q) => q.countryBias === 'kr'));
+  assert.ok(koOverseasQueries.some((q) => q.countryBias === ''), '한글 해외 명소는 글로벌 폴백 쿼리를 포함해야 함');
+
+  const fetchedUrls = [];
+  const mem = new Map();
+  const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+  const resolvedTokyo = await geocodePlace(
+    { name: 'Tokyo Tower', memo: 'Address: 4-2-8 Shibakoen, Minato City, Tokyo' },
+    {
+      storage,
+      delayMs: 0,
+      fetchImpl: async (url) => {
+        fetchedUrls.push(url);
+        return { ok: true, json: async () => [{ lat: '35.6585805', lon: '139.7454329' }] };
+      }
+    }
+  );
+  assert.ok(resolvedTokyo);
+  assert.equal(resolvedTokyo.lat, 35.6585805);
+  assert.equal(resolvedTokyo.lng, 139.7454329);
+  assert.ok(!fetchedUrls[0].includes('countrycodes=kr'), '해외 주소 검색에는 countrycodes=kr을 강제하지 않아야 함');
+
+  // 6) 지도 미리보기 카드에도 구글맵 버튼 포함 확인
+  const previewHtml = renderMapPreviewCard(
+    { id: 'r_tokyo', slot: 'place_tour', name: 'Tokyo Tower', mapUrl: '', memo: '', votes: [] },
+    { lat: 35.6585805, lng: 139.7454329, approx: false },
+    '아빠'
+  );
+  assert.match(previewHtml, /구글맵/);
+  assert.match(previewHtml, /google\.com\/maps\/search/);
+});
+
+test('여행별 데이터 분리(tripId & 공유 링크 & 캐시 격리): 기본 경주 여행과 신규 해외 여행 완벽 분리', async () => {
+  assert.equal(normalizeTripId('osaka_2026!@#'), 'osaka_2026');
+  assert.equal(normalizeTripId(''), '');
+
+  const page = 'https://devsunni.github.io/family-trip-planner/';
+  // 기본 시트 + 빈 tripId -> 짧은 기본 주소 (기존 경주 여행 하위 호환)
+  assert.equal(buildShareLink(page, DEFAULT_API_URL, DEFAULT_API_URL, ''), page);
+  // 기본 시트 + tripId -> #trip=...
+  const tripOnlyLink = buildShareLink(page, DEFAULT_API_URL, DEFAULT_API_URL, 'osaka2026');
+  assert.equal(tripOnlyLink, `${page}#trip=osaka2026`);
+  assert.deepEqual(parseShareHashParams('#trip=osaka2026'), { apiUrl: null, tripId: 'osaka2026' });
+
+  // 커스텀 시트 + tripId -> #api=...&trip=...
+  const customApi = 'https://script.google.com/macros/s/AKfycb_osaka/exec';
+  const bothLink = buildShareLink(page, customApi, DEFAULT_API_URL, 'osaka2026');
+  assert.equal(bothLink, `${page}#api=${encodeURIComponent(customApi)}&trip=osaka2026`);
+  assert.deepEqual(parseShareHashParams(bothLink.slice(bothLink.indexOf('#'))), {
+    apiUrl: customApi,
+    tripId: 'osaka2026'
+  });
+
+  // 여행별 캐시 키 격리 확인
+  const keyA = getTripCacheKey(GEOCODE_CACHE_KEY, DEFAULT_API_URL, '');
+  const keyB = getTripCacheKey(GEOCODE_CACHE_KEY, DEFAULT_API_URL, 'osaka2026');
+  const keyC = getTripCacheKey(GEOCODE_CACHE_KEY, customApi, '');
+  assert.notEqual(keyA, keyB);
+  assert.notEqual(keyA, keyC);
+
+  // TripStore: 새 분리 여행 추가 및 전환 시 요청에 tripId 전달 및 목록 관리 확인
+  const seenRequests = [];
+  const store = new TripStore({
+    defaultApiUrl: DEFAULT_API_URL,
+    fetchImpl: async (url) => {
+      seenRequests.push(url);
+      const u = new URL(url);
+      const tId = u.searchParams.get('tripId') || '';
+      return {
+        ok: true,
+        text: async () => JSON.stringify({
+          ok: true,
+          rev: 1,
+          tripId: tId,
+          activeUsers: ['아빠'],
+          data: {
+            meta: { title: tId === 'osaka2026' ? '오사카 가족여행' : '준소시지 2박 3일 여행', startDate: '', notice: '' },
+            schedule: [],
+            restaurants: [],
+            checklist: []
+          }
+        })
+      };
+    }
+  });
+
+  const addRes = await store.addAndSwitchTripWorkspace({
+    label: '오사카 가족여행',
+    apiUrl: DEFAULT_API_URL,
+    tripId: 'osaka2026'
+  });
+  assert.equal(addRes.ok, true);
+  assert.equal(store.state.tripId, 'osaka2026');
+  assert.equal(store.state.isDefaultSheet, false);
+  assert.ok(seenRequests.some((u) => u.includes('tripId=osaka2026')));
+  assert.equal(store.state.savedTrips.length, 2);
+
+  // 기본 경주 여행으로 복귀 시 tripId 빈값 확인
+  const backRes = await store.restoreDefaultSheet();
+  assert.equal(backRes.ok, true);
+  assert.equal(store.state.tripId, '');
+  assert.equal(store.state.isDefaultSheet, true);
+  assert.ok(!seenRequests[seenRequests.length - 1].includes('tripId='));
+
+  store.stopPolling();
 });

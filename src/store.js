@@ -2,7 +2,7 @@
  * 중앙 상태 스토어 + 5초 실시간 폴링 + 0ms 낙관적 UI(Optimistic Updates) + Stale Poll 역전 차단 + 충돌 처리
  */
 
-import { AppsScriptClient, LocalDemoClient } from './api.js?v=10';
+import { AppsScriptClient, LocalDemoClient } from './api.js?v=11';
 import {
   DEFAULT_USER_NAME,
   DEFAULT_API_URL,
@@ -14,8 +14,14 @@ import {
   encodeScheduleMemoWithDay,
   normalizeTime,
   normalizeDate
-} from './constants.js?v=10';
-import { STORAGE_KEYS, parseShareHash, isValidAppsScriptUrl, extractFirstUrl } from './share.js?v=10';
+} from './constants.js?v=11';
+import {
+  STORAGE_KEYS,
+  parseShareHashParams,
+  isValidAppsScriptUrl,
+  extractFirstUrl,
+  normalizeTripId
+} from './share.js?v=11';
 
 export const POLL_INTERVAL_MS = 5000;
 
@@ -77,15 +83,21 @@ export class TripStore {
     const fallbackUrl = isValidAppsScriptUrl(defaultApiUrl) ? defaultApiUrl.trim() : '';
     this.defaultApiUrl = fallbackUrl;
     const savedUrl = storedUrl || fallbackUrl;
+    const savedTripId = normalizeTripId(this.storage.getItem(STORAGE_KEYS.TRIP_ID) || '');
     const savedName = this.storage.getItem(STORAGE_KEYS.USER_NAME) || '';
     const userPicked = this.storage.getItem(STORAGE_KEYS.USER_PICKED) === '1';
     const savedPin = this.storage.getItem(STORAGE_KEYS.PIN) || '';
+    const savedTrips = this._loadSavedTrips(fallbackUrl, savedUrl, savedTripId);
+
+    this.demoClient.setTripId(savedTripId);
 
     this.state = {
       mode: savedUrl ? 'remote' : 'demo',
       apiUrl: savedUrl,
+      tripId: savedTripId,
+      savedTrips,
       defaultApiUrl: fallbackUrl,
-      isDefaultSheet: Boolean(savedUrl && fallbackUrl && savedUrl === fallbackUrl),
+      isDefaultSheet: Boolean(savedUrl && fallbackUrl && savedUrl === fallbackUrl && !savedTripId),
       pin: savedPin,
       pinProtected: false,
       pinRequired: false,
@@ -117,8 +129,88 @@ export class TripStore {
     };
 
     if (savedUrl) {
-      this.remoteClient = new AppsScriptClient({ apiUrl: savedUrl, fetchImpl: this.fetchImpl });
+      this.remoteClient = new AppsScriptClient({ apiUrl: savedUrl, tripId: savedTripId, fetchImpl: this.fetchImpl });
     }
+  }
+
+  _loadSavedTrips(defaultApiUrl, activeApiUrl, activeTripId) {
+    let list = [];
+    try {
+      const raw = this.storage.getItem(STORAGE_KEYS.SAVED_TRIPS);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          list = parsed
+            .filter((t) => t && typeof t === 'object' && isValidAppsScriptUrl(t.apiUrl))
+            .map((t) => ({
+              id: String(t.id || generateClientId('trip')),
+              label: String(t.label || '저장된 여행').trim().slice(0, 40),
+              apiUrl: String(t.apiUrl).trim(),
+              tripId: normalizeTripId(t.tripId || ''),
+              isDefault: Boolean(defaultApiUrl && String(t.apiUrl).trim() === defaultApiUrl && !normalizeTripId(t.tripId || ''))
+            }));
+        }
+      }
+    } catch {
+      list = [];
+    }
+
+    if (defaultApiUrl && !list.some((t) => t.apiUrl === defaultApiUrl && !t.tripId)) {
+      list.unshift({
+        id: 'trip_default',
+        label: '기본 공유 여행',
+        apiUrl: defaultApiUrl,
+        tripId: '',
+        isDefault: true
+      });
+    }
+
+    if (
+      activeApiUrl &&
+      isValidAppsScriptUrl(activeApiUrl) &&
+      !list.some((t) => t.apiUrl === activeApiUrl && t.tripId === activeTripId)
+    ) {
+      list.push({
+        id: generateClientId('trip'),
+        label: activeTripId ? `분리 여행 (${activeTripId})` : '연결된 여행',
+        apiUrl: activeApiUrl,
+        tripId: activeTripId,
+        isDefault: Boolean(defaultApiUrl && activeApiUrl === defaultApiUrl && !activeTripId)
+      });
+    }
+
+    return list;
+  }
+
+  _persistSavedTrips() {
+    try {
+      this.storage.setItem(STORAGE_KEYS.SAVED_TRIPS, JSON.stringify(this.state.savedTrips || []));
+    } catch {
+      // ignore quota
+    }
+  }
+
+  _upsertSavedTripEntry({ label, apiUrl, tripId = '' }) {
+    const cleanApi = String(apiUrl || '').trim();
+    const cleanTrip = normalizeTripId(tripId);
+    if (!isValidAppsScriptUrl(cleanApi)) return;
+    const list = [...(this.state.savedTrips || [])];
+    const idx = list.findIndex((t) => t.apiUrl === cleanApi && t.tripId === cleanTrip);
+    const isDef = Boolean(this.defaultApiUrl && cleanApi === this.defaultApiUrl && !cleanTrip);
+    const cleanLabel = String(label || '').trim().slice(0, 40) || (isDef ? '기본 공유 여행' : (cleanTrip ? `분리 여행 (${cleanTrip})` : '새 여행'));
+    if (idx >= 0) {
+      list[idx] = { ...list[idx], label: label ? cleanLabel : list[idx].label, isDefault: isDef };
+    } else {
+      list.push({
+        id: isDef ? 'trip_default' : generateClientId('trip'),
+        label: cleanLabel,
+        apiUrl: cleanApi,
+        tripId: cleanTrip,
+        isDefault: isDef
+      });
+    }
+    this.state.savedTrips = list;
+    this._persistSavedTrips();
   }
 
   subscribe(fn) {
@@ -180,20 +272,29 @@ export class TripStore {
   }
 
   /**
-   * URL 해시(#api=...)에 공유 시트가 들어있으면 자동 연결 (무로그인)
+   * URL 해시(#api=...&trip=...)에 공유 시트 또는 여행 분리 ID가 들어있으면 자동 연결 (무로그인)
    */
   applyShareHash(hashString) {
-    const sharedApi = parseShareHash(hashString);
-    if (!sharedApi) return false;
-    if (sharedApi !== this.state.apiUrl || this.state.mode !== 'remote') {
-      this.state.apiUrl = sharedApi;
+    const { apiUrl: sharedApi, tripId: sharedTripId } = parseShareHashParams(hashString);
+    if (!sharedApi && !sharedTripId) return false;
+    const targetApi = sharedApi || this.state.apiUrl || this.defaultApiUrl;
+    const targetTripId = sharedTripId || '';
+    if (!targetApi) return false;
+
+    if (targetApi !== this.state.apiUrl || targetTripId !== this.state.tripId || this.state.mode !== 'remote') {
+      this.state.apiUrl = targetApi;
+      this.state.tripId = targetTripId;
       this.state.mode = 'remote';
-      this.state.isDefaultSheet = Boolean(this.defaultApiUrl && sharedApi === this.defaultApiUrl);
+      this.state.isDefaultSheet = Boolean(this.defaultApiUrl && targetApi === this.defaultApiUrl && !targetTripId);
       this.state.rev = null;
       this.state.pinRequired = false;
       this.state.pinError = '';
-      this.storage.setItem(STORAGE_KEYS.API_URL, sharedApi);
-      this.remoteClient = new AppsScriptClient({ apiUrl: sharedApi, fetchImpl: this.fetchImpl });
+      this.storage.setItem(STORAGE_KEYS.API_URL, targetApi);
+      if (targetTripId) this.storage.setItem(STORAGE_KEYS.TRIP_ID, targetTripId);
+      else this.storage.removeItem(STORAGE_KEYS.TRIP_ID);
+      this.demoClient.setTripId(targetTripId);
+      this.remoteClient = new AppsScriptClient({ apiUrl: targetApi, tripId: targetTripId, fetchImpl: this.fetchImpl });
+      this._upsertSavedTripEntry({ apiUrl: targetApi, tripId: targetTripId });
       this.emit();
     }
     return true;
@@ -205,10 +306,11 @@ export class TripStore {
     this.startPolling();
   }
 
-  async connectRemote(apiUrl, pin = '') {
+  async connectRemote(apiUrl, pin = '', { tripId = '', label = '' } = {}) {
     const cleanUrl = String(apiUrl || '').trim();
     const cleanPin = String(pin || '').trim();
-    const testClient = new AppsScriptClient({ apiUrl: cleanUrl, fetchImpl: this.fetchImpl, maxRetries: 2 });
+    const cleanTripId = normalizeTripId(tripId);
+    const testClient = new AppsScriptClient({ apiUrl: cleanUrl, tripId: cleanTripId, fetchImpl: this.fetchImpl, maxRetries: 2 });
 
     this.state.syncStatus = 'syncing';
     this.state.errorMessage = '';
@@ -224,9 +326,12 @@ export class TripStore {
       if (!res || !res.ok) {
         if (res && res.pinRequired) {
           this.state.apiUrl = cleanUrl;
+          this.state.tripId = cleanTripId;
           this.state.mode = 'remote';
           this.remoteClient = testClient;
           this.storage.setItem(STORAGE_KEYS.API_URL, cleanUrl);
+          if (cleanTripId) this.storage.setItem(STORAGE_KEYS.TRIP_ID, cleanTripId);
+          else this.storage.removeItem(STORAGE_KEYS.TRIP_ID);
           this.state.pinRequired = true;
           this.state.pinProtected = true;
           this.state.pinError = res.message || '가족 비밀번호(PIN)를 입력해 주세요.';
@@ -243,8 +348,9 @@ export class TripStore {
 
       this.remoteClient = testClient;
       this.state.apiUrl = cleanUrl;
+      this.state.tripId = cleanTripId;
       this.state.mode = 'remote';
-      this.state.isDefaultSheet = Boolean(this.defaultApiUrl && cleanUrl === this.defaultApiUrl);
+      this.state.isDefaultSheet = Boolean(this.defaultApiUrl && cleanUrl === this.defaultApiUrl && !cleanTripId);
       this.state.pin = cleanPin;
       this.state.pinRequired = false;
       this.state.pinError = '';
@@ -255,11 +361,19 @@ export class TripStore {
       this.state.syncStatus = 'synced';
       this.state.lastSyncedAt = new Date();
       this.storage.setItem(STORAGE_KEYS.API_URL, cleanUrl);
+      if (cleanTripId) this.storage.setItem(STORAGE_KEYS.TRIP_ID, cleanTripId);
+      else this.storage.removeItem(STORAGE_KEYS.TRIP_ID);
+      this.demoClient.setTripId(cleanTripId);
       if (cleanPin) {
         this.storage.setItem(STORAGE_KEYS.PIN, cleanPin);
       } else {
         this.storage.removeItem(STORAGE_KEYS.PIN);
       }
+      this._upsertSavedTripEntry({
+        label: label || this.state.data.meta?.title || '',
+        apiUrl: cleanUrl,
+        tripId: cleanTripId
+      });
       this.emit();
       this.startPolling();
       return { ok: true };
@@ -272,6 +386,33 @@ export class TripStore {
     }
   }
 
+  async addAndSwitchTripWorkspace({ label, apiUrl, tripId = '', pin = '' }) {
+    const cleanUrl = String(apiUrl || '').trim() || this.defaultApiUrl;
+    const cleanTripId = normalizeTripId(tripId);
+    if (!isValidAppsScriptUrl(cleanUrl)) {
+      return { ok: false, message: '올바른 Apps Script 웹 앱 URL을 입력해 주세요.' };
+    }
+    return this.connectRemote(cleanUrl, pin, { tripId: cleanTripId, label });
+  }
+
+  async switchTripWorkspace(workspaceId) {
+    const target = (this.state.savedTrips || []).find((t) => t.id === workspaceId);
+    if (!target) {
+      return { ok: false, message: '저장된 여행을 찾을 수 없습니다.' };
+    }
+    return this.connectRemote(target.apiUrl, '', { tripId: target.tripId, label: target.label });
+  }
+
+  removeTripWorkspace(workspaceId) {
+    const list = this.state.savedTrips || [];
+    const target = list.find((t) => t.id === workspaceId);
+    if (!target || target.isDefault) return false;
+    this.state.savedTrips = list.filter((t) => t.id !== workspaceId);
+    this._persistSavedTrips();
+    this.emit();
+    return true;
+  }
+
   disconnectToDemo() {
     this.stopPolling();
     this.remoteClient = null;
@@ -279,6 +420,7 @@ export class TripStore {
     this.writeSeq += 1;
     this.state.mode = 'demo';
     this.state.apiUrl = '';
+    this.state.tripId = '';
     this.state.isDefaultSheet = false;
     this.state.pin = '';
     this.state.pinProtected = false;
@@ -286,7 +428,9 @@ export class TripStore {
     this.state.pinError = '';
     this.state.rev = null;
     this.state.syncStatus = 'demo';
+    this.demoClient.setTripId('');
     this.storage.removeItem(STORAGE_KEYS.API_URL);
+    this.storage.removeItem(STORAGE_KEYS.TRIP_ID);
     this.storage.removeItem(STORAGE_KEYS.PIN);
     this.emit();
     return this.syncNow({ forceFull: true });
@@ -296,7 +440,7 @@ export class TripStore {
     if (!this.defaultApiUrl) {
       return Promise.resolve({ ok: false, message: '기본 공유 시트 주소가 설정되어 있지 않습니다.' });
     }
-    return this.connectRemote(this.defaultApiUrl, '');
+    return this.connectRemote(this.defaultApiUrl, '', { tripId: '' });
   }
 
   resetDemoData() {
@@ -401,6 +545,13 @@ export class TripStore {
       this.state.activeUsers = nextActiveUsers;
       if (dataChanged) {
         this.state.data = normalizeData(res.data);
+        if (this.state.mode === 'remote' && this.state.apiUrl && this.state.data.meta?.title) {
+          this._upsertSavedTripEntry({
+            label: this.state.data.meta.title,
+            apiUrl: this.state.apiUrl,
+            tripId: this.state.tripId
+          });
+        }
       }
       this.state.syncStatus = nextSyncStatus;
       this.state.lastSyncedAt = new Date();

@@ -528,6 +528,11 @@ export function isDirectKakaoUrl(url) {
   return Boolean(clean && /kko\.to|map\.kakao\.com|place\.map\.kakao\.com/i.test(clean));
 }
 
+export function isDirectGoogleUrl(url) {
+  const clean = cleanDirectUrl(url);
+  return Boolean(clean && /maps\.app\.goo\.gl|goo\.gl\/maps|google\.com\/maps|maps\.google\.com/i.test(clean));
+}
+
 export function buildNaverMapUrl(query, directUrl) {
   const clean = cleanDirectUrl(directUrl);
   if (clean && /naver\.me|map\.naver\.com/i.test(clean)) {
@@ -542,6 +547,21 @@ export function buildKakaoMapUrl(query, directUrl) {
     return clean;
   }
   return `https://map.kakao.com/?q=${encodeURIComponent(query || '')}`;
+}
+
+export function buildGoogleMapUrl(query, directUrl = '', coords = null) {
+  const clean = cleanDirectUrl(directUrl);
+  if (clean && isDirectGoogleUrl(clean)) {
+    return clean;
+  }
+  const cleanQuery = String(query || '').trim();
+  if (cleanQuery) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(cleanQuery)}`;
+  }
+  if (coords && Number.isFinite(Number(coords.lat)) && Number.isFinite(Number(coords.lng))) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${coords.lat},${coords.lng}`)}`;
+  }
+  return 'https://www.google.com/maps/search/?api=1&query=';
 }
 
 export function getNextFridayDateStr() {

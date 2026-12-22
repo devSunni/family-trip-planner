@@ -5,12 +5,42 @@
 
 export const STORAGE_KEYS = {
   API_URL: 'ftp_api_url_v1',
+  TRIP_ID: 'ftp_trip_id_v1',
+  SAVED_TRIPS: 'ftp_saved_trips_v1',
   USER_NAME: 'ftp_user_name_v1',
   USER_PICKED: 'ftp_user_picked_v1',
   PIN: 'ftp_pin_v1',
   DEMO_DATA: 'ftp_demo_data_v2',
   MAP_AUTO_ADD: 'ftp_map_auto_add_v1'
 };
+
+/**
+ * 여행별 분리 네임스페이스 ID 정규화 (영문·숫자·하이픈·언더스코어, 최대 24자)
+ * 빈 문자열('')이면 기존 기본 시트(Meta/Schedule/Restaurants/Checklist) 100% 하위 호환 모드
+ */
+export function normalizeTripId(raw) {
+  const s = String(raw === undefined || raw === null ? '' : raw)
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 24);
+  return s;
+}
+
+/**
+ * 여행별 로컬 캐시 키 분리 (다른 여행의 지오코딩·로컬 캐시 혼합 방지)
+ */
+export function getTripCacheKey(baseKey, apiUrl = '', tripId = '') {
+  const cleanTrip = normalizeTripId(tripId);
+  const cleanApi = String(apiUrl || '').trim();
+  if (!cleanTrip && !cleanApi) return baseKey;
+  let hash = 0;
+  const sig = `${cleanApi}|${cleanTrip}`;
+  for (let i = 0; i < sig.length; i += 1) {
+    hash = ((hash << 5) - hash + sig.charCodeAt(i)) | 0;
+  }
+  const suffix = Math.abs(hash).toString(36);
+  return cleanTrip ? `${baseKey}_${cleanTrip}_${suffix}` : `${baseKey}_${suffix}`;
+}
 
 /**
  * 구글 Apps Script 웹 앱 URL 유효성 검사
@@ -40,30 +70,48 @@ export function isOfficialAppsScriptHost(url) {
 
 /**
  * 가족 공유 링크 생성:
- * - 현재 연결된 시트가 기본 공유 시트(defaultApiUrl)와 같으면 카톡 공유용 짧은 기본 주소 반환
- * - 다른 커스텀 시트 URL에 연결된 경우에만 #api=<encodedUrl> 포함
+ * - 현재 연결된 시트가 기본 공유 시트(defaultApiUrl)와 같고 tripId가 없으면 짧은 기본 주소 반환
+ * - 커스텀 시트 URL 또는 분리된 tripId가 있으면 #api=... / #trip=... 포함
  * - PIN은 절대 링크에 포함하지 않음.
  */
-export function buildShareLink(pageUrl, apiUrl, defaultApiUrl = '') {
+export function buildShareLink(pageUrl, apiUrl, defaultApiUrl = '', tripId = '') {
   const base = String(pageUrl || '').split('#')[0].split('?')[0];
   const cleanApi = String(apiUrl || '').trim();
   const cleanDefault = String(defaultApiUrl || '').trim();
-  if (!cleanApi) return base;
-  if (cleanDefault && cleanApi === cleanDefault) return base;
-  return `${base}#api=${encodeURIComponent(cleanApi)}`;
+  const cleanTrip = normalizeTripId(tripId);
+  if (!cleanApi) {
+    return cleanTrip ? `${base}#trip=${encodeURIComponent(cleanTrip)}` : base;
+  }
+  const isDefault = Boolean(cleanDefault && cleanApi === cleanDefault);
+  const parts = [];
+  if (!isDefault) {
+    parts.push(`api=${encodeURIComponent(cleanApi)}`);
+  }
+  if (cleanTrip) {
+    parts.push(`trip=${encodeURIComponent(cleanTrip)}`);
+  }
+  return parts.length > 0 ? `${base}#${parts.join('&')}` : base;
 }
 
 /**
- * URL 해시(#api=...)에서 Apps Script URL 추출
+ * URL 해시(#api=...&trip=...)에서 Apps Script URL과 여행 분리 ID(tripId) 추출
  */
-export function parseShareHash(hashString) {
+export function parseShareHashParams(hashString) {
   const raw = String(hashString || '').replace(/^#/, '');
-  if (!raw) return null;
+  if (!raw) return { apiUrl: null, tripId: '' };
   const params = new URLSearchParams(raw);
   const api = params.get('api');
-  if (!api) return null;
-  const trimmed = api.trim();
-  return isValidAppsScriptUrl(trimmed) ? trimmed : null;
+  const trimmedApi = api ? api.trim() : '';
+  const apiUrl = trimmedApi && isValidAppsScriptUrl(trimmedApi) ? trimmedApi : null;
+  const tripId = normalizeTripId(params.get('trip') || '');
+  return { apiUrl, tripId };
+}
+
+/**
+ * URL 해시(#api=...)에서 Apps Script URL 추출 (하위 호환)
+ */
+export function parseShareHash(hashString) {
+  return parseShareHashParams(hashString).apiUrl;
 }
 
 /**
@@ -90,12 +138,17 @@ export function extractFirstUrl(raw) {
 }
 
 /**
- * 네이버지도 / 카카오맵 / 티맵 등 공유 문구를 자동 파싱
+ * 네이버지도 / 카카오맵 / 구글맵 / 티맵 공유 문구를 자동 파싱
  * 예:
  * [네이버지도]
  * 황리단길 공영주차장
  * 경북 경주시 사정동 175-2
  * https://naver.me/GkIB1j1N
+ *
+ * 또는 구글맵:
+ * Ichiran Shibuya
+ * 1-22-7 Jinnan, Shibuya City, Tokyo
+ * https://maps.app.goo.gl/xyz123
  */
 export function parseMapShareText(rawText) {
   const raw = String(rawText === undefined || rawText === null ? '' : rawText).replace(/\r\n?/g, '\n').trim();
@@ -103,7 +156,7 @@ export function parseMapShareText(rawText) {
     return { isMapShare: false, provider: '', placeName: '', address: '', mapUrl: '' };
   }
 
-  const headerRegex = /^\[(네이버지도|카카오맵|카카오지도|티맵|TMAP|구글지도|지도)\]\s*/i;
+  const headerRegex = /^\[(네이버지도|카카오맵|카카오지도|구글지도|구글맵|Google Maps|티맵|TMAP|지도)\]\s*/i;
   const hasHeader = headerRegex.test(raw);
   const mapUrl = extractFirstUrl(raw);
   const hasUrl = Boolean(mapUrl);
@@ -113,6 +166,8 @@ export function parseMapShareText(rawText) {
     provider = 'naver';
   } else if (/kko\.to|map\.kakao\.com|place\.map\.kakao\.com|\[카카오맵\]|\[카카오지도\]/i.test(raw)) {
     provider = 'kakao';
+  } else if (/maps\.app\.goo\.gl|goo\.gl\/maps|google\.com\/maps|maps\.google\.com|\[구글지도\]|\[구글맵\]|\[Google Maps\]/i.test(raw)) {
+    provider = 'google';
   } else if (/tmap|\[티맵\]/i.test(raw)) {
     provider = 'tmap';
   } else if (hasUrl) {
@@ -138,6 +193,11 @@ export function parseMapShareText(rawText) {
     address = lines.slice(1).join(' ');
   }
 
+  // 구글맵 URL만 붙여넣은 경우 /maps/place/<이름> 또는 ?q=<이름>에서 장소명 자동 추출
+  if (!placeName && provider === 'google' && mapUrl) {
+    placeName = extractGoogleMapsPlaceNameFromUrl(mapUrl);
+  }
+
   return {
     isMapShare: true,
     provider,
@@ -145,6 +205,32 @@ export function parseMapShareText(rawText) {
     address,
     mapUrl
   };
+}
+
+function extractGoogleMapsPlaceNameFromUrl(url) {
+  const s = String(url || '').trim();
+  if (!s) return '';
+  const placeMatch = s.match(/google\.com\/maps\/place\/([^/@?#]+)/i);
+  if (placeMatch && placeMatch[1]) {
+    try {
+      const decoded = decodeURIComponent(placeMatch[1].replace(/\+/g, ' ')).trim();
+      if (decoded && !/^-?\d+(?:\.\d+)?,\s*-?\d+(?:\.\d+)?$/.test(decoded)) {
+        return decoded;
+      }
+    } catch {
+      // ignore malformed encoding
+    }
+  }
+  try {
+    const parsed = new URL(s);
+    const q = (parsed.searchParams.get('query') || parsed.searchParams.get('q') || '').trim();
+    if (q && !/^-?\d+(?:\.\d+)?,\s*-?\d+(?:\.\d+)?$/.test(q)) {
+      return q;
+    }
+  } catch {
+    // ignore
+  }
+  return '';
 }
 
 /**

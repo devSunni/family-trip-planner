@@ -12,8 +12,8 @@ import {
   clampTripDays,
   normalizeTime,
   normalizeDate
-} from './constants.js?v=10';
-import { STORAGE_KEYS, extractFirstUrl } from './share.js?v=10';
+} from './constants.js?v=11';
+import { STORAGE_KEYS, extractFirstUrl, normalizeTripId } from './share.js?v=11';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -30,8 +30,9 @@ function generateClientId(prefix = 'id') {
  * Google Apps Script 웹 앱 클라이언트
  */
 export class AppsScriptClient {
-  constructor({ apiUrl, fetchImpl, maxRetries = 3, baseDelayMs = 450 } = {}) {
+  constructor({ apiUrl, tripId = '', fetchImpl, maxRetries = 3, baseDelayMs = 450 } = {}) {
     this.apiUrl = String(apiUrl || '').trim();
+    this.tripId = normalizeTripId(tripId);
     this.fetchImpl = fetchImpl || ((...args) => globalThis.fetch(...args));
     this.maxRetries = maxRetries;
     this.baseDelayMs = baseDelayMs;
@@ -39,6 +40,10 @@ export class AppsScriptClient {
 
   setApiUrl(url) {
     this.apiUrl = String(url || '').trim();
+  }
+
+  setTripId(tripId) {
+    this.tripId = normalizeTripId(tripId);
   }
 
   async requestWithRetry(fn) {
@@ -85,6 +90,7 @@ export class AppsScriptClient {
   }
 
   async post(payload) {
+    const bodyPayload = this.tripId ? { ...payload, tripId: this.tripId } : payload;
     return this.requestWithRetry(async () => {
       // 중요: CORS 프리플라이트(OPTIONS) 차단을 피하기 위해 반드시 text/plain 사용
       const response = await this.fetchImpl(this.apiUrl, {
@@ -93,7 +99,7 @@ export class AppsScriptClient {
         headers: {
           'Content-Type': 'text/plain;charset=utf-8'
         },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(bodyPayload)
       });
       if (!response.ok) {
         const err = new Error(`HTTP ${response.status}`);
@@ -110,7 +116,8 @@ export class AppsScriptClient {
       action: 'getAll',
       since: since !== null && since !== undefined ? since : '',
       user: user || DEFAULT_USER_NAME,
-      pin: pin || ''
+      pin: pin || '',
+      tripId: this.tripId || ''
     });
   }
 
@@ -183,14 +190,23 @@ function parseJsonSafe(text) {
  * 로컬 체험 모드 클라이언트 (localStorage 기반)
  */
 export class LocalDemoClient {
-  constructor(storage) {
+  constructor(storage, { tripId = '' } = {}) {
     this.storage = storage || (typeof localStorage !== 'undefined' ? localStorage : createMemoryStorage());
+    this.tripId = normalizeTripId(tripId);
     this.rev = 1;
+  }
+
+  setTripId(tripId) {
+    this.tripId = normalizeTripId(tripId);
+  }
+
+  _storageKey() {
+    return this.tripId ? `${STORAGE_KEYS.DEMO_DATA}_${this.tripId}` : STORAGE_KEYS.DEMO_DATA;
   }
 
   _load() {
     try {
-      const raw = this.storage.getItem(STORAGE_KEYS.DEMO_DATA);
+      const raw = this.storage.getItem(this._storageKey());
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && parsed.meta && Array.isArray(parsed.schedule)) {
@@ -208,7 +224,7 @@ export class LocalDemoClient {
   _save(data) {
     this.rev += 1;
     try {
-      this.storage.setItem(STORAGE_KEYS.DEMO_DATA, JSON.stringify(data));
+      this.storage.setItem(this._storageKey(), JSON.stringify(data));
     } catch {
       // ignore quota error
     }

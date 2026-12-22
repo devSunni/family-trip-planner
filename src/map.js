@@ -14,21 +14,31 @@ import {
   getPlaceDisplayBadge,
   isDirectNaverUrl,
   isDirectKakaoUrl,
+  isDirectGoogleUrl,
   buildNaverMapUrl,
-  buildKakaoMapUrl
-} from './constants.js?v=10';
-import { escapeHtml, extractFirstUrl } from './share.js?v=10';
+  buildKakaoMapUrl,
+  buildGoogleMapUrl
+} from './constants.js?v=11';
+import { escapeHtml, extractFirstUrl, getTripCacheKey } from './share.js?v=11';
 import {
+  GEOCODE_CACHE_KEY,
+  isKoreanCoord,
   resolvePlaceCoordsSync,
   geocodePlace,
   buildDayRoutePolylines,
   extractAddressFromMemo
-} from './map-coords.js?v=10';
+} from './map-coords.js?v=11';
 
-const PRIMARY_TILE_URL = 'https://xdworld.vworld.kr/2d/Base/service/{z}/{x}/{y}.png';
-const PRIMARY_ATTRIBUTION = '&copy; <a href="https://www.vworld.kr" target="_blank" rel="noopener">VWorld</a>';
+const VWORLD_TILE_URL = 'https://xdworld.vworld.kr/2d/Base/service/{z}/{x}/{y}.png';
+const VWORLD_ATTRIBUTION = '&copy; <a href="https://www.vworld.kr" target="_blank" rel="noopener">VWorld</a>';
+const CARTO_VOYAGER_URL = 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
+const CARTO_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OSM</a> &copy; <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>';
 const OSM_FALLBACK_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
+
+export function shouldUseGlobalBasemap(lat, lng) {
+  return !isKoreanCoord(Number(lat), Number(lng));
+}
 
 // 기본 중심 (경주 시내·보문단지 중앙)
 const DEFAULT_CENTER = [35.8365, 129.245];
@@ -111,11 +121,14 @@ export function renderMapPreviewCard(place, coords, userName) {
   const scheduledDays = Array.isArray(place._scheduledDays) ? place._scheduledDays : [];
   const isScheduled = scheduledDays.length > 0;
   const cleanMap = extractFirstUrl(place.mapUrl);
+  const extractedAddr = extractAddressFromMemo(place.memo);
+  const googleQuery = extractedAddr ? `${place.name} ${extractedAddr}` : place.name;
   const naverUrl = buildNaverMapUrl(place.name, cleanMap);
   const kakaoUrl = buildKakaoMapUrl(place.name, cleanMap);
+  const googleUrl = buildGoogleMapUrl(googleQuery, cleanMap, coords);
   const directNaver = isDirectNaverUrl(cleanMap);
   const directKakao = isDirectKakaoUrl(cleanMap);
-  const extractedAddr = extractAddressFromMemo(place.memo);
+  const directGoogle = isDirectGoogleUrl(cleanMap);
   const subtitleParts = [];
   if (place.menu) subtitleParts.push(place.menu);
   if (place.price) subtitleParts.push(place.price);
@@ -182,6 +195,14 @@ export function renderMapPreviewCard(place, coords, userName) {
         >
           카카오맵${directKakao ? ' ↗' : ''}
         </a>
+        <a
+          class="map-link google map-preview-link ${directGoogle ? 'is-direct' : ''}"
+          href="${escapeHtml(googleUrl)}"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          구글맵${directGoogle ? ' ↗' : ''}
+        </a>
         <button
           type="button"
           class="btn btn-sm btn-secondary"
@@ -207,6 +228,7 @@ function renderUnlocatedDrawer(unlocatedPlaces) {
         ${unlocatedPlaces.map((p) => {
           const cleanMap = extractFirstUrl(p.mapUrl);
           const naverUrl = buildNaverMapUrl(p.name, cleanMap);
+          const googleUrl = buildGoogleMapUrl(p.name, cleanMap);
           return `
             <div class="map-unlocated-item">
               <div class="map-unlocated-info">
@@ -215,6 +237,7 @@ function renderUnlocatedDrawer(unlocatedPlaces) {
               </div>
               <div class="map-unlocated-actions">
                 <a class="map-link naver" href="${escapeHtml(naverUrl)}" target="_blank" rel="noopener noreferrer">네이버지도</a>
+                <a class="map-link google" href="${escapeHtml(googleUrl)}" target="_blank" rel="noopener noreferrer">구글맵</a>
                 <button type="button" class="btn btn-sm btn-secondary" data-action="edit-restaurant" data-id="${escapeHtml(p.id)}">편집</button>
               </div>
             </div>
@@ -231,7 +254,10 @@ export class PlacesMapController {
     this.canvasEl = null;
     this.rootEl = null;
     this.tileLayer = null;
-    this.usingOsmFallback = false;
+    this.basemapMode = 'vworld'; // 'vworld' | 'carto' | 'osm'
+    this.vworldFailed = false;
+    this.cartoFailed = false;
+    this.cacheKey = GEOCODE_CACHE_KEY;
     this.markersById = new Map();
     this.routeLayerGroup = null;
     this.selectedPlaceId = '';
@@ -294,8 +320,10 @@ export class PlacesMapController {
 
     L.control.zoom({ position: 'bottomright' }).addTo(this.map);
 
-    this.usingOsmFallback = false;
-    this._attachBaseTileLayer(L);
+    this.vworldFailed = false;
+    this.cartoFailed = false;
+    this.basemapMode = '';
+    this._attachBaseTileLayer(L, shouldUseGlobalBasemap(initCenter[0], initCenter[1]) ? 'carto' : 'vworld');
 
     this.routeLayerGroup = L.layerGroup().addTo(this.map);
 
@@ -310,6 +338,7 @@ export class PlacesMapController {
       if (!this.map) return;
       const c = this.map.getCenter();
       this.lastView = { center: [c.lat, c.lng], zoom: this.map.getZoom() };
+      this._syncBasemapForView();
     });
 
     this.hasAutoFitted = Boolean(this.lastView) || Boolean(this.pendingFocusPlaceId);
@@ -329,34 +358,72 @@ export class PlacesMapController {
     return true;
   }
 
-  _attachBaseTileLayer(L) {
+  _syncBasemapForView() {
+    if (!this.map || !window.L) return;
+    const c = this.map.getCenter();
+    const needsGlobal = shouldUseGlobalBasemap(c.lat, c.lng) || this.vworldFailed;
+    const desired = needsGlobal ? (this.cartoFailed ? 'osm' : 'carto') : 'vworld';
+    if (desired !== this.basemapMode) {
+      this._attachBaseTileLayer(window.L, desired);
+    }
+  }
+
+  _attachBaseTileLayer(L, mode = 'vworld') {
     if (!this.map) return;
+    if (this.tileLayer) {
+      this.map.removeLayer(this.tileLayer);
+      this.tileLayer = null;
+    }
+
+    this.basemapMode = mode;
     let tileLoadCount = 0;
     let tileErrorCount = 0;
 
-    const primaryLayer = L.tileLayer(PRIMARY_TILE_URL, {
-      minZoom: 6,
-      maxZoom: 18,
-      attribution: PRIMARY_ATTRIBUTION
-    });
+    let layer;
+    if (mode === 'vworld') {
+      layer = L.tileLayer(VWORLD_TILE_URL, {
+        minZoom: 6,
+        maxZoom: 18,
+        attribution: VWORLD_ATTRIBUTION
+      });
+      layer.on('tileload', () => { tileLoadCount += 1; });
+      layer.on('tileerror', () => {
+        tileErrorCount += 1;
+        if (this.basemapMode === 'vworld' && tileLoadCount === 0 && tileErrorCount >= 4 && this.map) {
+          this.vworldFailed = true;
+          this._attachBaseTileLayer(L, this.cartoFailed ? 'osm' : 'carto');
+        }
+      });
+    } else if (mode === 'carto') {
+      layer = L.tileLayer(CARTO_VOYAGER_URL, {
+        subdomains: 'abcd',
+        maxZoom: 19,
+        attribution: CARTO_ATTRIBUTION
+      });
+      layer.on('tileload', () => { tileLoadCount += 1; });
+      layer.on('tileerror', () => {
+        tileErrorCount += 1;
+        if (this.basemapMode === 'carto' && tileLoadCount === 0 && tileErrorCount >= 4 && this.map) {
+          this.cartoFailed = true;
+          this._attachBaseTileLayer(L, 'osm');
+        }
+      });
+    } else {
+      layer = L.tileLayer(OSM_FALLBACK_URL, {
+        maxZoom: 19,
+        attribution: OSM_ATTRIBUTION
+      });
+    }
 
-    primaryLayer.on('tileload', () => {
-      tileLoadCount += 1;
-    });
+    this.tileLayer = layer.addTo(this.map);
+  }
 
-    primaryLayer.on('tileerror', () => {
-      tileErrorCount += 1;
-      if (!this.usingOsmFallback && tileLoadCount === 0 && tileErrorCount >= 4 && this.map) {
-        this.usingOsmFallback = true;
-        this.map.removeLayer(primaryLayer);
-        this.tileLayer = L.tileLayer(OSM_FALLBACK_URL, {
-          maxZoom: 19,
-          attribution: OSM_ATTRIBUTION
-        }).addTo(this.map);
-      }
-    });
-
-    this.tileLayer = primaryLayer.addTo(this.map);
+  resetForTripSwitch() {
+    this.selectedPlaceId = '';
+    this.pendingFocusPlaceId = '';
+    this.hasAutoFitted = false;
+    this.lastView = null;
+    this.geocodeAttemptedKeys.clear();
   }
 
   unmount({ preserveView = false } = {}) {
@@ -395,11 +462,15 @@ export class PlacesMapController {
       }
     }
 
+    this.cacheKey = state?.tripId || state?.apiUrl
+      ? getTripCacheKey(GEOCODE_CACHE_KEY, state.apiUrl, state.tripId)
+      : GEOCODE_CACHE_KEY;
+
     const located = [];
     const unlocated = [];
 
     for (const place of this.lastFilteredPlaces) {
-      const coords = resolvePlaceCoordsSync(place);
+      const coords = resolvePlaceCoordsSync(place, { cacheKey: this.cacheKey });
       if (coords) {
         located.push({ place, coords });
       } else {
@@ -661,7 +732,7 @@ export class PlacesMapController {
     const routes = buildDayRoutePolylines(
       this.lastState.data?.schedule || [],
       this.lastState.data?.restaurants || [],
-      resolvePlaceCoordsSync,
+      (item) => resolvePlaceCoordsSync(item, { cacheKey: this.cacheKey }),
       tripDays
     );
 
@@ -781,7 +852,7 @@ export class PlacesMapController {
         const key = `${place.id}|${place.name}|${place.memo || ''}`;
         this.geocodeAttemptedKeys.add(key);
 
-        const resolved = await geocodePlace(place, { delayMs: 1100 });
+        const resolved = await geocodePlace(place, { delayMs: 1100, cacheKey: this.cacheKey });
         if (myToken !== this.geocodeToken || !this.map) break;
 
         if (resolved && this.lastState) {

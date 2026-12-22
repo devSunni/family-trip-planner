@@ -505,3 +505,64 @@ test('Code.gs: 유연한 여행 일수(1~14일) clampDay_ 및 Meta.days 저장·
     [1, 4, 14, 14]
   );
 });
+
+test('Code.gs: tripId 여행별 분리 저장(빈 tripId 기본 시트 100% 하위 호환 + 커스텀 tripId 완전 격리)', () => {
+  const env = createAppsScriptSandbox();
+
+  // 1) 기본 여행(tripId 없음 -> 기존 Meta/Schedule/Restaurants/Checklist 사용)
+  const gyeongjuMeta = env.callPost({
+    action: 'saveMeta',
+    user: '아빠',
+    meta: { title: '경주 가족여행', startDate: '2026-12-25' }
+  });
+  assert.equal(gyeongjuMeta.ok, true);
+
+  const gyeongjuSch = env.callPost({
+    action: 'upsertSchedule',
+    user: '아빠',
+    item: { day: 1, time: '10:00', title: '불국사 관람' }
+  });
+  assert.equal(gyeongjuSch.ok, true);
+
+  // 2) 별도 여행(tripId: 'osaka2026' -> T_osaka2026_* 전용 분리 탭에 저장)
+  const osakaMeta = env.callPost({
+    action: 'saveMeta',
+    tripId: 'osaka2026',
+    user: '엄마',
+    meta: { title: '오사카 3박 4일', startDate: '2027-03-01', days: 4 }
+  });
+  assert.equal(osakaMeta.ok, true);
+  assert.equal(osakaMeta.tripId, 'osaka2026');
+
+  const osakaSch = env.callPost({
+    action: 'upsertSchedule',
+    tripId: 'osaka2026',
+    user: '엄마',
+    item: { day: 1, time: '13:00', title: '도톤보리 점심' }
+  });
+  assert.equal(osakaSch.ok, true);
+
+  // 동일 ID로 재저장 시 중복 행 생성 없이 업데이트(upsert)되는지 검증
+  const osakaUpdated = env.callPost({
+    action: 'upsertSchedule',
+    tripId: 'osaka2026',
+    user: '엄마',
+    expectedVersion: 1,
+    item: { id: osakaSch.item.id, day: 1, time: '13:30', title: '도톤보리 라멘' }
+  });
+  assert.equal(osakaUpdated.ok, true);
+
+  // 3) 두 여행 데이터가 서로 완벽하게 격리되어 조회됨
+  const defaultData = env.callGet({ action: 'getAll', user: '아빠' });
+  assert.equal(defaultData.tripId, '');
+  assert.equal(defaultData.data.meta.title, '경주 가족여행');
+  assert.equal(defaultData.data.schedule.length, 1);
+  assert.equal(defaultData.data.schedule[0].title, '불국사 관람');
+
+  const osakaData = env.callGet({ action: 'getAll', tripId: 'osaka2026', user: '엄마' });
+  assert.equal(osakaData.tripId, 'osaka2026');
+  assert.equal(osakaData.data.meta.title, '오사카 3박 4일');
+  assert.equal(osakaData.data.meta.days, 4);
+  assert.equal(osakaData.data.schedule.length, 1, 'upsert는 중복 행을 누적하지 않아야 함');
+  assert.equal(osakaData.data.schedule[0].title, '도톤보리 라멘');
+});

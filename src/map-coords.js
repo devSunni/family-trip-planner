@@ -9,8 +9,8 @@ import {
   clampTripDays,
   normalizeTime,
   getScheduledDaysForPlace
-} from './constants.js?v=10';
-import { extractFirstUrl } from './share.js?v=10';
+} from './constants.js?v=11';
+import { extractFirstUrl } from './share.js?v=11';
 
 export const GEOCODE_CACHE_KEY = 'ftp_geocode_cache_v1';
 const GEOCODE_MISS_TTL_MS = 10 * 60 * 1000; // 10분
@@ -93,6 +93,53 @@ export function normalizePlaceName(name) {
     .toLowerCase();
 }
 
+export function isKoreanCoord(lat, lng) {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= 32.5 &&
+    lat <= 39.0 &&
+    lng >= 124.0 &&
+    lng <= 132.5
+  );
+}
+
+export function isValidWorldCoord(lat, lng) {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -85 &&
+    lat <= 85 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
+/**
+ * 구글맵 URL 등 지도 링크에 좌표(@lat,lng / !3dlat!4dlng / ?q=lat,lng)가 들어 있으면 0ms 즉시 추출
+ */
+export function extractLatLngFromMapUrl(mapUrl) {
+  const s = String(mapUrl || '').trim();
+  if (!s) return null;
+
+  const patterns = [
+    /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/,
+    /@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:,|\b)/,
+    /[?&](?:q|query|ll)=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:&|$)/i
+  ];
+  for (const re of patterns) {
+    const m = s.match(re);
+    if (m) {
+      const lat = Number(m[1]);
+      const lng = Number(m[2]);
+      if (isValidWorldCoord(lat, lng)) {
+        return { lat, lng, approx: false, source: 'url' };
+      }
+    }
+  }
+  return null;
+}
+
 export function extractNaverPlaceId(mapUrl) {
   const s = String(mapUrl || '').trim();
   if (!s) return '';
@@ -167,7 +214,7 @@ export function extractAddressFromMemo(memo) {
   let candidate = '';
 
   for (const line of lines) {
-    const labeled = line.match(/^(?:주소|위치|도로명\s*주소|지번\s*주소)\s*[:：]\s*(.+)$/i);
+    const labeled = line.match(/^(?:주소|위치|도로명\s*주소|지번\s*주소|address)\s*[:：]\s*(.+)$/i);
     if (labeled) {
       candidate = labeled[1].trim();
       break;
@@ -208,11 +255,9 @@ export function expandKoreanProvince(address) {
 }
 
 /**
- * 단계적 Nominatim 지오코딩 쿼리 생성
- * 1) 전체 주소 (+ 광역시/도 약어 확장형)
- * 2) 건물 부번 제거(예: 142-3 -> 142) 및 도로명 단위(예: 경주시 경감로)
- * 3) 장소명 + 지역 힌트(예: 보문뜰 경주)
- * 4) 행정동/읍/면 단위(예: 경주시 사정동) -> approx: true
+ * 단계적 Nominatim 지오코딩 쿼리 생성 (한국 주소 + 해외 주소/장소명 모두 지원)
+ * - 한국 주소(한글 + 시/도 포함): countryBias: 'kr' 우선 시도
+ * - 해외/영문/일문 주소 또는 한국 지역 없는 장소명: 글로벌 검색(countryBias: '') 병행
  */
 export function buildGeocodeQueries(place) {
   if (!place) return [];
@@ -221,31 +266,32 @@ export function buildGeocodeQueries(place) {
   const queries = [];
   const seen = new Set();
 
-  const pushQuery = (q, approx = false) => {
+  const hasHangul = (s) => /[가-힣]/.test(String(s || ''));
+  const isKoreaAddress = Boolean(address && (KOREAN_REGION_START_RE.test(address) || hasHangul(address)));
+
+  const pushQuery = (q, approx = false, countryBias = '') => {
     const trimmed = String(q || '').trim().replace(/\s+/g, ' ');
     if (!trimmed || trimmed.length < 2) return;
-    const key = trimmed.toLowerCase();
+    const key = `${trimmed.toLowerCase()}|${countryBias}`;
     if (seen.has(key)) return;
     seen.add(key);
-    queries.push({ query: trimmed, approx });
+    queries.push({ query: trimmed, approx, countryBias });
   };
 
-  if (address) {
+  if (address && isKoreaAddress) {
     const expanded = expandKoreanProvince(address);
-    // 1. 광역시/도 정식명칭 확장 주소 우선 시도 -> 원본 추출 주소 (Nominatim 한글 매칭률 극대화)
     if (expanded !== address) {
-      pushQuery(expanded, false);
+      pushQuery(expanded, false, 'kr');
     }
-    pushQuery(address, false);
+    pushQuery(address, false, 'kr');
 
-    // 2. 부번 제거 (예: 142-3 -> 142) 및 도로명 단위 (예: 경주시 경감로)
     if (/\d+-\d+$/.test(address)) {
       const noSub = address.replace(/-\d+$/, '');
       const expandedNoSub = expandKoreanProvince(noSub);
       if (expandedNoSub !== noSub) {
-        pushQuery(expandedNoSub, false);
+        pushQuery(expandedNoSub, false, 'kr');
       }
-      pushQuery(noSub, false);
+      pushQuery(noSub, false, 'kr');
     }
 
     const cityMatch = address.match(/([가-힣]+(?:시|군|구))/);
@@ -253,34 +299,45 @@ export function buildGeocodeQueries(place) {
     const roadMatch = address.match(/([가-힣0-9]+(?:대로|번길|로|길))/);
     if (roadMatch) {
       if (cityToken) {
-        pushQuery(`${cityToken} ${roadMatch[1]}`, false);
+        pushQuery(`${cityToken} ${roadMatch[1]}`, false, 'kr');
       } else {
-        pushQuery(roadMatch[1], false);
+        pushQuery(roadMatch[1], false, 'kr');
       }
     }
 
-    // 3. 장소명 + 시/군/구 힌트 (예: "보문뜰 경주")
     if (cleanName) {
       const regionHint = cityToken ? cityToken.replace(/(시|군|구)$/, '') : '';
       if (regionHint && !cleanName.includes(regionHint)) {
-        pushQuery(`${cleanName} ${regionHint}`, false);
+        pushQuery(`${cleanName} ${regionHint}`, false, 'kr');
       } else if (cityToken) {
-        pushQuery(`${cleanName} ${cityToken}`, false);
+        pushQuery(`${cleanName} ${cityToken}`, false, 'kr');
       }
     }
 
-    // 4. 행정동/읍/면/리 폴백 (근사 위치 표시)
     const dongMatch = address.match(/([가-힣0-9]+(?:읍|면|동|가|리))(?:\s|$)/);
     if (dongMatch) {
       if (cityToken) {
-        pushQuery(`${cityToken} ${dongMatch[1]}`, true);
+        pushQuery(`${cityToken} ${dongMatch[1]}`, true, 'kr');
       } else {
-        pushQuery(dongMatch[1], true);
+        pushQuery(dongMatch[1], true, 'kr');
       }
     }
+  } else if (address) {
+    // 해외 주소 (영문·일문·유럽 등) -> 글로벌 검색
+    pushQuery(address, false, '');
+    if (cleanName) {
+      pushQuery(`${cleanName} ${address}`, false, '');
+      pushQuery(cleanName, false, '');
+    }
   } else if (cleanName) {
-    // 주소가 없으면 장소명으로 직접 시도
-    pushQuery(cleanName, false);
+    if (hasHangul(cleanName)) {
+      // 한글 장소명: 한국 우선 검색 후 미매칭 시 해외(도쿄타워·오사카성 등) 글로벌 폴백
+      pushQuery(cleanName, false, 'kr');
+      pushQuery(cleanName, false, '');
+    } else {
+      // 영문/일문 등 해외 장소명: 글로벌 직접 검색
+      pushQuery(cleanName, false, '');
+    }
   }
 
   return queries;
@@ -292,11 +349,11 @@ export function getGeocodeCacheEntryKey(place) {
   return `${nameKey}|${addrKey}`;
 }
 
-export function readGeocodeCache(storage) {
+export function readGeocodeCache(storage, cacheKey = GEOCODE_CACHE_KEY) {
   const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
   if (!store) return {};
   try {
-    const raw = store.getItem(GEOCODE_CACHE_KEY);
+    const raw = store.getItem(cacheKey);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? parsed : {};
@@ -305,39 +362,31 @@ export function readGeocodeCache(storage) {
   }
 }
 
-export function writeGeocodeCache(cache, storage) {
+export function writeGeocodeCache(cache, storage, cacheKey = GEOCODE_CACHE_KEY) {
   const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
   if (!store) return;
   try {
-    store.setItem(GEOCODE_CACHE_KEY, JSON.stringify(cache));
+    store.setItem(cacheKey, JSON.stringify(cache));
   } catch {
     // ignore quota errors
   }
 }
 
-function isValidKoreaCoord(lat, lng) {
-  return (
-    Number.isFinite(lat) &&
-    Number.isFinite(lng) &&
-    lat >= 32.5 &&
-    lat <= 39.0 &&
-    lng >= 124.0 &&
-    lng <= 132.5
-  );
-}
-
 /**
- * 동기 좌표 조회 (번들 -> localStorage 캐시 순, 0ms)
+ * 동기 좌표 조회 (번들 -> 지도 URL 내 좌표 -> localStorage 캐시 순, 0ms)
  */
-export function resolvePlaceCoordsSync(place, { storage } = {}) {
+export function resolvePlaceCoordsSync(place, { storage, cacheKey = GEOCODE_CACHE_KEY } = {}) {
   if (!place) return null;
   const bundled = lookupBundledCoords(place);
   if (bundled) return bundled;
 
-  const cache = readGeocodeCache(storage);
+  const fromUrl = extractLatLngFromMapUrl(place.mapUrl);
+  if (fromUrl) return fromUrl;
+
+  const cache = readGeocodeCache(storage, cacheKey);
   const key = getGeocodeCacheEntryKey(place);
   const hit = cache[key];
-  if (hit && !hit.miss && isValidKoreaCoord(Number(hit.lat), Number(hit.lng))) {
+  if (hit && !hit.miss && isValidWorldCoord(Number(hit.lat), Number(hit.lng))) {
     return {
       lat: Number(hit.lat),
       lng: Number(hit.lng),
@@ -354,19 +403,22 @@ function sleep(ms) {
 }
 
 /**
- * 비동기 지오코딩: 번들 -> 캐시 -> Nominatim 단계적 쿼리 -> 캐시 저장
+ * 비동기 지오코딩: 번들 -> URL 좌표 -> 캐시 -> Nominatim 단계적 쿼리(국내/해외) -> 캐시 저장
  */
-export async function geocodePlace(place, { fetchImpl, storage, delayMs = 450 } = {}) {
+export async function geocodePlace(place, { fetchImpl, storage, delayMs = 450, cacheKey = GEOCODE_CACHE_KEY } = {}) {
   if (!place) return null;
 
   const bundled = lookupBundledCoords(place);
   if (bundled) return bundled;
 
-  const cache = readGeocodeCache(storage);
+  const fromUrl = extractLatLngFromMapUrl(place.mapUrl);
+  if (fromUrl) return fromUrl;
+
+  const cache = readGeocodeCache(storage, cacheKey);
   const key = getGeocodeCacheEntryKey(place);
   const cached = cache[key];
   if (cached) {
-    if (!cached.miss && isValidKoreaCoord(Number(cached.lat), Number(cached.lng))) {
+    if (!cached.miss && isValidWorldCoord(Number(cached.lat), Number(cached.lng))) {
       return {
         lat: Number(cached.lat),
         lng: Number(cached.lng),
@@ -393,7 +445,8 @@ export async function geocodePlace(place, { fetchImpl, storage, delayMs = 450 } 
       await sleep(delayMs);
     }
     const q = queries[i];
-    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=kr&accept-language=ko&q=${encodeURIComponent(q.query)}`;
+    const countryParam = q.countryBias ? `&countrycodes=${encodeURIComponent(q.countryBias)}` : '';
+    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1${countryParam}&accept-language=ko&q=${encodeURIComponent(q.query)}`;
 
     try {
       const res = await fetcher(url, { method: 'GET' });
@@ -403,7 +456,7 @@ export async function geocodePlace(place, { fetchImpl, storage, delayMs = 450 } 
       if (Array.isArray(data) && data.length > 0) {
         const lat = Number(data[0].lat);
         const lng = Number(data[0].lon);
-        if (isValidKoreaCoord(lat, lng)) {
+        if (isValidWorldCoord(lat, lng)) {
           const resolved = {
             lat,
             lng,
@@ -411,9 +464,9 @@ export async function geocodePlace(place, { fetchImpl, storage, delayMs = 450 } 
             query: q.query,
             cachedAt: Date.now()
           };
-          const latestCache = readGeocodeCache(storage);
+          const latestCache = readGeocodeCache(storage, cacheKey);
           latestCache[key] = resolved;
-          writeGeocodeCache(latestCache, storage);
+          writeGeocodeCache(latestCache, storage, cacheKey);
           return {
             lat,
             lng,
@@ -429,9 +482,9 @@ export async function geocodePlace(place, { fetchImpl, storage, delayMs = 450 } 
   }
 
   if (hadSuccessfulHttpResponse) {
-    const latestCache = readGeocodeCache(storage);
+    const latestCache = readGeocodeCache(storage, cacheKey);
     latestCache[key] = { miss: true, cachedAt: Date.now() };
-    writeGeocodeCache(latestCache, storage);
+    writeGeocodeCache(latestCache, storage, cacheKey);
   }
   return null;
 }

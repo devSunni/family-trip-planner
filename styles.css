@@ -1213,6 +1213,18 @@ body.header-compact .top-header .trip-title {
   color: #543E00;
 }
 
+.map-link.google {
+  background: rgba(66, 133, 244, 0.10);
+  color: #1A56DB;
+  border: 1px solid rgba(66, 133, 244, 0.20);
+}
+
+.map-link.google.is-direct {
+  background: rgba(66, 133, 244, 0.18);
+  border-color: rgba(66, 133, 244, 0.36);
+  color: #1444B0;
+}
+
 .meta-attr {
   font-size: 0.74rem;
   color: var(--text-light);
@@ -1848,6 +1860,82 @@ body.header-compact .top-header .trip-title {
   color: #B42318;
 }
 
+.trip-workspace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.trip-workspace-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: var(--hairline) solid var(--border);
+  background: var(--surface-secondary);
+  min-width: 0;
+}
+
+.trip-workspace-item.is-active {
+  background: var(--surface);
+  border-color: rgba(0, 122, 255, 0.30);
+}
+
+.trip-workspace-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.trip-workspace-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.trip-active-badge {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--primary);
+  background: var(--primary-soft);
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+}
+
+.trip-workspace-meta {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.trip-workspace-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.trip-add-box {
+  background: var(--surface-secondary);
+  border: var(--hairline) solid var(--border);
+  border-radius: 14px;
+  padding: 13px;
+}
+
+.trip-add-title {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 10px;
+}
+
 .setup-divider {
   border: none;
   border-top: var(--hairline) solid var(--separator);
@@ -2270,6 +2358,7 @@ body.header-compact .top-header .trip-title {
   gap: 12px;
   min-width: 0;
   margin-bottom: 20px;
+  scroll-margin-bottom: calc(var(--bottom-nav-h) + 20px);
 }
 
 .places-map-frame {

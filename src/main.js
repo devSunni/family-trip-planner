@@ -2,7 +2,7 @@
  * 앱 진입점 (부트스트랩, 이벤트 위임, Apple 뒤로가기, 스크롤 컴팩트 헤더, 실시간 동기화)
  */
 
-import { TripStore, resolveBackNavigation } from './store.js?v=10';
+import { TripStore, resolveBackNavigation } from './store.js?v=11';
 import {
   DEFAULT_API_URL,
   DEFAULT_TRIP_DAYS,
@@ -13,16 +13,17 @@ import {
   normalizeDate,
   buildScheduleDraftFromPlace,
   getPlaceCategoryMeta
-} from './constants.js?v=10';
+} from './constants.js?v=11';
 import {
   STORAGE_KEYS,
   buildShareLink,
   isValidAppsScriptUrl,
+  normalizeTripId,
   parseMapShareText,
   inferPlaceCategory,
   extractFirstUrl,
   mergeAddressIntoMemo
-} from './share.js?v=10';
+} from './share.js?v=11';
 import {
   renderApp,
   renderPlacesResults,
@@ -36,8 +37,8 @@ import {
   renderConflictModal,
   renderPinPromptModal,
   showToast
-} from './ui.js?v=10';
-import { PlacesMapController } from './map.js?v=10';
+} from './ui.js?v=11';
+import { PlacesMapController } from './map.js?v=11';
 
 const store = new TripStore();
 const appRoot = document.getElementById('app');
@@ -822,11 +823,61 @@ document.addEventListener('click', async (event) => {
     }
 
     case 'copy-share-link': {
-      const url = buildShareLink(window.location.href, store.state.apiUrl, store.state.defaultApiUrl || DEFAULT_API_URL);
+      const url = buildShareLink(
+        window.location.href,
+        store.state.apiUrl,
+        store.state.defaultApiUrl || DEFAULT_API_URL,
+        store.state.tripId || ''
+      );
       const msg = store.state.mode === 'remote'
         ? '가족 공유 링크를 복사했어요.'
         : '현재 앱 주소를 복사했어요. (실시간 공유는 시트 연동 후 가능)';
       await copyToClipboard(url, msg);
+      break;
+    }
+
+    case 'switch-trip-workspace': {
+      const id = actionEl.getAttribute('data-id');
+      showToast('여행 데이터를 전환하는 중...', 'default');
+      const res = await store.switchTripWorkspace(id);
+      if (res?.ok) {
+        placesMap.resetForTripSwitch();
+        const nextUrl = buildShareLink(
+          window.location.href,
+          store.state.apiUrl,
+          store.state.defaultApiUrl || DEFAULT_API_URL,
+          store.state.tripId || ''
+        );
+        replaceUrlPreservingHistory(nextUrl);
+        showToast('선택한 여행으로 전환했어요.', 'success');
+        switchTab('schedule');
+      } else if (res?.pinRequired) {
+        openModal(renderPinPromptModal(res.message), { pushHistory: false });
+      } else {
+        showToast(res?.message || '여행 전환에 실패했어요.', 'error');
+      }
+      break;
+    }
+
+    case 'copy-trip-link': {
+      const id = actionEl.getAttribute('data-id');
+      const trip = (store.state.savedTrips || []).find((t) => t.id === id);
+      if (!trip) break;
+      const url = buildShareLink(
+        window.location.href,
+        trip.apiUrl,
+        store.state.defaultApiUrl || DEFAULT_API_URL,
+        trip.tripId || ''
+      );
+      await copyToClipboard(url, `'${trip.label}' 공유 링크를 복사했어요.`);
+      break;
+    }
+
+    case 'remove-trip-workspace': {
+      const id = actionEl.getAttribute('data-id');
+      if (store.removeTripWorkspace(id)) {
+        showToast('저장된 여행 목록에서 제거했어요.', 'success');
+      }
       break;
     }
 
@@ -1258,6 +1309,59 @@ document.addEventListener('submit', async (event) => {
       break;
     }
 
+    case 'add-trip-workspace': {
+      const label = String(fd.get('label') || '').trim();
+      const splitMode = String(fd.get('splitMode') || 'sheet');
+      const customApiUrl = String(fd.get('apiUrl') || '').trim();
+      const rawTripId = normalizeTripId(fd.get('tripId') || '');
+
+      if (!label) {
+        showToast('여행 이름을 입력해 주세요.', 'error');
+        return;
+      }
+
+      let targetApiUrl = '';
+      let targetTripId = '';
+      if (splitMode === 'sheet') {
+        if (!isValidAppsScriptUrl(customApiUrl)) {
+          showToast('새 구글 시트의 Apps Script 웹 앱 URL을 입력해 주세요.', 'error');
+          return;
+        }
+        targetApiUrl = customApiUrl;
+      } else {
+        if (!rawTripId) {
+          showToast('분리할 여행 ID를 영문·숫자로 입력해 주세요 (예: osaka2026).', 'error');
+          return;
+        }
+        targetApiUrl = store.state.apiUrl || store.state.defaultApiUrl || DEFAULT_API_URL;
+        targetTripId = rawTripId;
+      }
+
+      showToast(`'${label}' 여행에 연결하는 중...`, 'default');
+      const res = await store.addAndSwitchTripWorkspace({
+        label,
+        apiUrl: targetApiUrl,
+        tripId: targetTripId
+      });
+      if (res?.ok) {
+        placesMap.resetForTripSwitch();
+        const nextUrl = buildShareLink(
+          window.location.href,
+          store.state.apiUrl,
+          store.state.defaultApiUrl || DEFAULT_API_URL,
+          store.state.tripId || ''
+        );
+        replaceUrlPreservingHistory(nextUrl);
+        showToast(`'${label}' 여행을 분리 연결했어요.`, 'success');
+        switchTab('schedule');
+      } else if (res?.pinRequired) {
+        openModal(renderPinPromptModal(res.message), { pushHistory: false });
+      } else {
+        showToast(res?.message || '새 여행 연결에 실패했어요.', 'error');
+      }
+      break;
+    }
+
     case 'connect-sheet': {
       const apiUrl = String(fd.get('apiUrl') || '').trim();
       const pin = String(fd.get('pin') || '').trim();
@@ -1317,6 +1421,15 @@ document.addEventListener('paste', (event) => {
   if (!target || !(target.matches('[data-map-paste-box="1"], [data-map-smart-field]'))) return;
   const form = target.closest('form[data-form]');
   if (!form) return;
+
+  if (target.matches('[data-trip-split-mode="1"]')) {
+    const mode = target.value;
+    const sheetField = form.querySelector('[data-trip-field="sheet"]');
+    const nsField = form.querySelector('[data-trip-field="namespace"]');
+    if (sheetField) sheetField.hidden = mode !== 'sheet';
+    if (nsField) nsField.hidden = mode !== 'namespace';
+    return;
+  }
   const text = event.clipboardData?.getData('text') || '';
   if (!text) return;
 
@@ -1357,10 +1470,19 @@ document.addEventListener('input', (event) => {
   if (!target.matches('[data-map-paste-box="1"], [data-map-smart-field="url"]')) return;
   const form = target.closest('form[data-form]');
   if (!form) return;
+
+  if (target.matches('[data-trip-split-mode="1"]')) {
+    const mode = target.value;
+    const sheetField = form.querySelector('[data-trip-field="sheet"]');
+    const nsField = form.querySelector('[data-trip-field="namespace"]');
+    if (sheetField) sheetField.hidden = mode !== 'sheet';
+    if (nsField) nsField.hidden = mode !== 'namespace';
+    return;
+  }
   const val = target.value || '';
   if (!val.trim()) return;
 
-  if (target.matches('[data-map-paste-box="1"]') || /\n|\[네이버지도\]|\[카카오맵\]/i.test(val)) {
+  if (target.matches('[data-map-paste-box="1"]') || /\n|\[네이버지도\]|\[카카오맵\]|\[구글지도\]|\[구글맵\]|maps\.app\.goo\.gl|google\.com\/maps/i.test(val)) {
     const parsed = parseMapShareText(val);
     if (parsed.isMapShare && (parsed.mapUrl || parsed.placeName)) {
       applyMapShareToForm(form, val, { clearPasteBox: true });
@@ -1383,6 +1505,15 @@ document.addEventListener('change', (event) => {
 
   const form = target.closest('form[data-form]');
   if (!form) return;
+
+  if (target.matches('[data-trip-split-mode="1"]')) {
+    const mode = target.value;
+    const sheetField = form.querySelector('[data-trip-field="sheet"]');
+    const nsField = form.querySelector('[data-trip-field="namespace"]');
+    if (sheetField) sheetField.hidden = mode !== 'sheet';
+    if (nsField) nsField.hidden = mode !== 'namespace';
+    return;
+  }
 
   if (form.getAttribute('data-form') === 'save-meta') {
     const startInput = form.querySelector('[data-meta-date="start"]');

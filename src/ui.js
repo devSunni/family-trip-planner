@@ -31,10 +31,12 @@ import {
   normalizeDate,
   isDirectNaverUrl,
   isDirectKakaoUrl,
+  isDirectGoogleUrl,
   buildNaverMapUrl,
-  buildKakaoMapUrl
-} from './constants.js?v=10';
-import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=10';
+  buildKakaoMapUrl,
+  buildGoogleMapUrl
+} from './constants.js?v=11';
+import { escapeHtml, buildShareLink, extractFirstUrl } from './share.js?v=11';
 
 /**
  * Apple SF Symbols × Threads 스타일 미니멀 모노크롬 SVG 아웃라인 아이콘
@@ -379,8 +381,10 @@ function renderScheduleCard(item) {
   const query = item.place || item.title;
   const naverUrl = buildNaverMapUrl(query, cleanMap);
   const kakaoUrl = buildKakaoMapUrl(query, cleanMap);
+  const googleUrl = buildGoogleMapUrl(query, cleanMap);
   const directNaver = isDirectNaverUrl(cleanMap);
   const directKakao = isDirectKakaoUrl(cleanMap);
+  const directGoogle = isDirectGoogleUrl(cleanMap);
 
   return `
     <article class="card card-clickable schedule-card ${isCandidate ? 'is-candidate' : ''}" data-action="edit-schedule" data-id="${escapeHtml(item.id)}">
@@ -416,6 +420,9 @@ function renderScheduleCard(item) {
           </a>
           <a class="map-link kakao ${directKakao ? 'is-direct' : ''}" href="${escapeHtml(kakaoUrl)}" target="_blank" rel="noopener noreferrer" data-stop-prop="1" title="${directKakao ? '저장된 카카오맵 링크 바로 열기' : '카카오맵 검색'}">
             카카오맵${directKakao ? ' ↗' : ''}
+          </a>
+          <a class="map-link google ${directGoogle ? 'is-direct' : ''}" href="${escapeHtml(googleUrl)}" target="_blank" rel="noopener noreferrer" data-stop-prop="1" title="${directGoogle ? '저장된 구글맵 링크 바로 열기' : '구글맵 검색'}">
+            구글맵${directGoogle ? ' ↗' : ''}
           </a>
         </div>
         <span class="meta-attr">
@@ -678,8 +685,10 @@ function renderRestaurantCard(rest, userName) {
   const cleanMap = extractFirstUrl(rest.mapUrl);
   const naverUrl = buildNaverMapUrl(rest.name, cleanMap);
   const kakaoUrl = buildKakaoMapUrl(rest.name, cleanMap);
+  const googleUrl = buildGoogleMapUrl(rest.name, cleanMap);
   const directNaver = isDirectNaverUrl(cleanMap);
   const directKakao = isDirectKakaoUrl(cleanMap);
+  const directGoogle = isDirectGoogleUrl(cleanMap);
   const scheduledDays = Array.isArray(rest._scheduledDays) ? rest._scheduledDays : [];
   const isScheduled = scheduledDays.length > 0;
   const scheduledBadgeLabel = isScheduled
@@ -745,6 +754,7 @@ function renderRestaurantCard(rest, userName) {
           </button>
           <a class="map-link naver ${directNaver ? 'is-direct' : ''}" href="${escapeHtml(naverUrl)}" target="_blank" rel="noopener noreferrer" data-stop-prop="1">네이버지도${directNaver ? ' ↗' : ''}</a>
           <a class="map-link kakao ${directKakao ? 'is-direct' : ''}" href="${escapeHtml(kakaoUrl)}" target="_blank" rel="noopener noreferrer" data-stop-prop="1">카카오맵${directKakao ? ' ↗' : ''}</a>
+          <a class="map-link google ${directGoogle ? 'is-direct' : ''}" href="${escapeHtml(googleUrl)}" target="_blank" rel="noopener noreferrer" data-stop-prop="1">구글맵${directGoogle ? ' ↗' : ''}</a>
         </div>
         <button
           type="button"
@@ -864,14 +874,74 @@ function renderChecklistTab(state) {
  * =========================== */
 
 function renderSetupTab(state, { codeGsText, codeGsLoaded }) {
-  const { mode, apiUrl, defaultApiUrl, isDefaultSheet, pin, pinProtected, errorMessage } = state;
+  const { mode, apiUrl, tripId = '', savedTrips = [], defaultApiUrl, isDefaultSheet, pin, pinProtected, errorMessage } = state;
   const pageUrl = typeof window !== 'undefined' ? window.location.href : '';
   const effectiveDefault = defaultApiUrl !== undefined ? defaultApiUrl : DEFAULT_API_URL;
-  const shareUrl = buildShareLink(pageUrl, apiUrl, effectiveDefault);
+  const shareUrl = buildShareLink(pageUrl, apiUrl, effectiveDefault, tripId);
 
   return `
     <div class="setup-grid">
       <section class="setup-card">
+        <h2>여행 분리 · 관리</h2>
+        <p class="setup-desc">
+          여행마다 <strong>별도 구글 시트 파일(권장)</strong> 또는 <strong>독립 여행 ID(tripId)</strong>로 분리해 한 파일에 데이터가 중복 누적되거나 용량이 커지지 않게 관리합니다.
+        </p>
+
+        <div class="trip-workspace-list" data-testid="trip-workspace-list">
+          ${savedTrips.map((trip) => {
+            const isActive = mode === 'remote' && trip.apiUrl === apiUrl && (trip.tripId || '') === (tripId || '');
+            const modeLabel = trip.isDefault
+              ? '기본 공용 시트'
+              : (trip.tripId ? `분리 ID: ${trip.tripId}` : '별도 시트 파일');
+            return `
+              <div class="trip-workspace-item ${isActive ? 'is-active' : ''}">
+                <div class="trip-workspace-info">
+                  <div class="trip-workspace-name">
+                    <span>${escapeHtml(trip.label)}</span>
+                    ${isActive ? '<span class="trip-active-badge">현재 열림</span>' : ''}
+                  </div>
+                  <div class="trip-workspace-meta">${escapeHtml(modeLabel)}</div>
+                </div>
+                <div class="trip-workspace-actions">
+                  ${!isActive ? `
+                    <button type="button" class="btn btn-sm btn-primary" data-action="switch-trip-workspace" data-id="${escapeHtml(trip.id)}">전환</button>
+                  ` : ''}
+                  <button type="button" class="btn btn-sm btn-secondary" data-action="copy-trip-link" data-id="${escapeHtml(trip.id)}">링크</button>
+                  ${!trip.isDefault ? `
+                    <button type="button" class="btn btn-sm btn-danger" data-action="remove-trip-workspace" data-id="${escapeHtml(trip.id)}">제거</button>
+                  ` : ''}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        <form class="trip-add-box" data-form="add-trip-workspace">
+          <div class="trip-add-title">새 여행 분리 추가</div>
+          <div class="form-group">
+            <label class="form-label" for="new-trip-label">여행 이름 <span class="req">*</span></label>
+            <input id="new-trip-label" name="label" type="text" class="form-input" placeholder="예: 오사카 가족여행" maxlength="40" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="new-trip-mode">서버 저장 분리 방식</label>
+            <select id="new-trip-mode" name="splitMode" class="form-select" data-trip-split-mode="1">
+              <option value="sheet">새 구글 시트 파일 분리 (권장 · 서버 용량 최적화)</option>
+              <option value="namespace">같은 시트 내 여행 ID 분리 (tripId 전용 탭)</option>
+            </select>
+          </div>
+          <div class="form-group" data-trip-field="sheet">
+            <label class="form-label" for="new-trip-url">새 시트 Apps Script URL <span class="req">*</span></label>
+            <input id="new-trip-url" name="apiUrl" type="url" class="form-input" placeholder="https://script.google.com/macros/s/.../exec">
+          </div>
+          <div class="form-group" data-trip-field="namespace" hidden>
+            <label class="form-label" for="new-trip-id">여행 ID (영문·숫자) <span class="opt">예: osaka2026</span></label>
+            <input id="new-trip-id" name="tripId" type="text" class="form-input" placeholder="예: osaka2026" maxlength="24" pattern="[A-Za-z0-9_-]+">
+          </div>
+          <button type="submit" class="btn btn-sm btn-primary">분리 여행 추가 & 전환</button>
+        </form>
+
+        <hr class="setup-divider">
+
         <h2>구글 시트 실시간 연결</h2>
         <p class="setup-desc">
           구글 시트를 한 번만 연결하면 <strong>로그인 없이 링크 하나로</strong> 가족이 동시에 일정·장소·체크리스트를 편집할 수 있어요.
@@ -883,7 +953,7 @@ function renderSetupTab(state, { codeGsText, codeGsLoaded }) {
           </div>
         ` : mode === 'remote' ? `
           <div class="highlight-box highlight-info">
-            <strong>커스텀 구글 시트에 연결됨</strong> — 다른 가족에게는 아래 <code>#api=...</code> 공유 링크를 전달하세요.
+            <strong>${tripId ? `분리 여행(${escapeHtml(tripId)}) 연결됨` : '커스텀 구글 시트에 연결됨'}</strong> — 다른 가족에게는 아래 공유 링크를 전달하세요.
           </div>
         ` : ''}
 
@@ -1087,7 +1157,7 @@ export function renderScheduleModal(item = null, defaultDay = 1, tripDays = DEFA
               class="map-paste-input"
               rows="2"
               data-map-paste-box="1"
-              placeholder="네이버·카카오지도에서 복사한 내용을 붙여넣으세요"
+              placeholder="네이버·카카오·구글지도에서 복사한 내용을 붙여넣으세요"
             ></textarea>
             <div class="map-paste-preview" data-map-paste-preview="1" aria-live="polite"></div>
             <div class="map-paste-status" data-map-paste-status="1" aria-live="polite"></div>
@@ -1159,7 +1229,7 @@ export function renderRestaurantModal(item = null, defaultSlot = 'place_food', {
               class="map-paste-input"
               rows="2"
               data-map-paste-box="1"
-              placeholder="네이버·카카오지도에서 복사한 내용을 붙여넣으세요"
+              placeholder="네이버·카카오·구글지도에서 복사한 내용을 붙여넣으세요"
             ></textarea>
             ${!isEdit ? `
               <div class="map-paste-options">

@@ -38,6 +38,48 @@ var CACHE_PRESENCE = 'TRIP_PLANNER_ACTIVE_USERS';
 var PRESENCE_TTL_MS = 30000; // 30초 이내 활동한 사용자
 var LOCK_TIMEOUT_MS = 20000;
 
+/**
+ * 여행별 분리 네임스페이스 컨텍스트 생성:
+ * - tripId가 비어 있으면 기존 기본 시트(Meta/Schedule/Restaurants/Checklist) 100% 하위 호환 사용
+ * - tripId가 지정되면 T_<tripId>_Meta 등 전용 분리 탭 및 전용 rev/pin/presence 키 사용
+ */
+function normalizeTripId_(raw) {
+  var s = String(raw === undefined || raw === null ? '' : raw)
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+  if (s.length > 24) s = s.slice(0, 24);
+  return s;
+}
+
+function getTripContext_(rawTripId) {
+  var id = normalizeTripId_(rawTripId);
+  if (!id) {
+    return {
+      tripId: '',
+      metaSheet: SHEET_META,
+      scheduleSheet: SHEET_SCHEDULE,
+      restaurantsSheet: SHEET_RESTAURANTS,
+      checklistSheet: SHEET_CHECKLIST,
+      propRev: PROP_REV,
+      propPin: PROP_PIN,
+      propPinLoaded: PROP_PIN_LOADED,
+      cachePresence: CACHE_PRESENCE
+    };
+  }
+  var prefix = 'T_' + id + '_';
+  return {
+    tripId: id,
+    metaSheet: prefix + SHEET_META,
+    scheduleSheet: prefix + SHEET_SCHEDULE,
+    restaurantsSheet: prefix + SHEET_RESTAURANTS,
+    checklistSheet: prefix + SHEET_CHECKLIST,
+    propRev: PROP_REV + '_' + id,
+    propPin: PROP_PIN + '_' + id,
+    propPinLoaded: PROP_PIN_LOADED + '_' + id,
+    cachePresence: CACHE_PRESENCE + '_' + id
+  };
+}
+
 var SLOT_DEFAULTS = {
   d1_lunch: { day: 1, time: '12:30', label: '1일차 점심' },
   d1_dinner: { day: 1, time: '18:30', label: '1일차 저녁' },
@@ -59,13 +101,14 @@ function doGet(e) {
     var action = params.action || 'getAll';
     var user = sanitizeText_(params.user || '', 40);
     var pin = params.pin !== undefined ? String(params.pin) : '';
+    var ctx = getTripContext_(params.tripId);
 
     if (action === 'ping') {
-      return jsonResponse_({ ok: true, pong: true, serverTime: nowIso_() });
+      return jsonResponse_({ ok: true, pong: true, tripId: ctx.tripId, serverTime: nowIso_() });
     }
 
     if (action === 'getAll') {
-      return jsonResponse_(handleGetAll_(params.since, user, pin));
+      return jsonResponse_(handleGetAll_(params.since, user, pin, ctx));
     }
 
     return jsonResponse_({ ok: false, error: 'UNKNOWN_ACTION', message: '지원하지 않는 요청입니다: ' + action });
@@ -89,9 +132,10 @@ function doPost(e) {
     var action = payload.action || '';
     var user = sanitizeText_(payload.user || '가족', 40) || '가족';
     var pin = payload.pin !== undefined ? String(payload.pin) : '';
+    var ctx = getTripContext_(payload.tripId);
 
     if (action === 'getAll') {
-      return jsonResponse_(handleGetAll_(payload.since, user, pin));
+      return jsonResponse_(handleGetAll_(payload.since, user, pin, ctx));
     }
 
     var lock = LockService.getScriptLock();
@@ -108,46 +152,46 @@ function doPost(e) {
 
     try {
       var ss = SpreadsheetApp.getActiveSpreadsheet();
-      ensureSheets_(ss);
+      ensureSheets_(ss, ctx);
 
-      var authErr = verifyPin_(ss, pin);
+      var authErr = verifyPin_(ss, pin, ctx);
       if (authErr) {
         return jsonResponse_(authErr);
       }
 
-      var activeUsers = touchPresence_(user);
+      var activeUsers = touchPresence_(user, ctx);
       var result;
 
       switch (action) {
         case 'saveMeta':
-          result = handleSaveMeta_(ss, payload, user);
+          result = handleSaveMeta_(ss, payload, user, ctx);
           break;
         case 'upsertSchedule':
-          result = handleUpsertSchedule_(ss, payload, user);
+          result = handleUpsertSchedule_(ss, payload, user, ctx);
           break;
         case 'deleteSchedule':
-          result = handleDeleteById_(ss, SHEET_SCHEDULE, payload.id);
+          result = handleDeleteById_(ss, ctx.scheduleSheet, payload.id, ctx);
           break;
         case 'upsertRestaurant':
-          result = handleUpsertRestaurant_(ss, payload, user);
+          result = handleUpsertRestaurant_(ss, payload, user, ctx);
           break;
         case 'toggleVote':
-          result = handleToggleVote_(ss, payload.id, user);
+          result = handleToggleVote_(ss, payload.id, user, ctx);
           break;
         case 'deleteRestaurant':
-          result = handleDeleteById_(ss, SHEET_RESTAURANTS, payload.id);
+          result = handleDeleteById_(ss, ctx.restaurantsSheet, payload.id, ctx);
           break;
         case 'upsertChecklist':
-          result = handleUpsertChecklist_(ss, payload, user);
+          result = handleUpsertChecklist_(ss, payload, user, ctx);
           break;
         case 'toggleChecklist':
-          result = handleToggleChecklist_(ss, payload, user);
+          result = handleToggleChecklist_(ss, payload, user, ctx);
           break;
         case 'deleteChecklist':
-          result = handleDeleteById_(ss, SHEET_CHECKLIST, payload.id);
+          result = handleDeleteById_(ss, ctx.checklistSheet, payload.id, ctx);
           break;
         case 'promoteRestaurantToSchedule':
-          result = handlePromoteRestaurant_(ss, payload, user);
+          result = handlePromoteRestaurant_(ss, payload, user, ctx);
           break;
         default:
           return jsonResponse_({ ok: false, error: 'UNKNOWN_ACTION', message: '지원하지 않는 작업입니다: ' + action });
@@ -156,6 +200,9 @@ function doPost(e) {
       if (result && result.ok) {
         SpreadsheetApp.flush();
         result.activeUsers = activeUsers;
+        if (ctx.tripId) {
+          result.tripId = ctx.tripId;
+        }
       }
       return jsonResponse_(result);
     } finally {
@@ -178,16 +225,17 @@ function doPost(e) {
  * Read Handler
  * =========================== */
 
-function handleGetAll_(sinceParam, user, pin) {
+function handleGetAll_(sinceParam, user, pin, ctx) {
+  ctx = ctx || getTripContext_('');
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var storedPin = getStoredPinFast_(ss);
+  var storedPin = getStoredPinFast_(ss, ctx);
   var authErr = checkPinMatch_(storedPin, pin);
   if (authErr) {
     return authErr;
   }
 
-  var activeUsers = touchPresence_(user);
-  var rev = getRev_();
+  var activeUsers = touchPresence_(user, ctx);
+  var rev = getRev_(ctx);
   var pinProtected = Boolean(storedPin);
 
   if (sinceParam !== undefined && sinceParam !== null && String(sinceParam) !== '') {
@@ -196,6 +244,7 @@ function handleGetAll_(sinceParam, user, pin) {
       return {
         ok: true,
         unchanged: true,
+        tripId: ctx.tripId,
         rev: rev,
         activeUsers: activeUsers,
         pinProtected: pinProtected
@@ -203,10 +252,9 @@ function handleGetAll_(sinceParam, user, pin) {
     }
   }
 
-  ensureSheets_(ss);
-  var metaResult = readMeta_(ss);
-  // 동기화 시 혹시 시트에서 직접 PIN이 수정되었을 경우 속성 캐시 갱신
-  syncPinProperty_(metaResult.pin);
+  ensureSheets_(ss, ctx);
+  var metaResult = readMeta_(ss, ctx);
+  syncPinProperty_(metaResult.pin, ctx);
   var recheckErr = checkPinMatch_(metaResult.pin, pin);
   if (recheckErr) {
     return recheckErr;
@@ -215,14 +263,15 @@ function handleGetAll_(sinceParam, user, pin) {
   return {
     ok: true,
     unchanged: false,
+    tripId: ctx.tripId,
     rev: rev,
     activeUsers: activeUsers,
     pinProtected: Boolean(metaResult.pin),
     data: {
       meta: metaResult.publicMeta,
-      schedule: readSchedule_(ss),
-      restaurants: readRestaurants_(ss),
-      checklist: readChecklist_(ss)
+      schedule: readSchedule_(ss, ctx),
+      restaurants: readRestaurants_(ss, ctx),
+      checklist: readChecklist_(ss, ctx)
     }
   };
 }
@@ -231,11 +280,12 @@ function handleGetAll_(sinceParam, user, pin) {
  * Write Handlers (Inside Lock)
  * =========================== */
 
-function handleSaveMeta_(ss, payload, user) {
+function handleSaveMeta_(ss, payload, user, ctx) {
+  ctx = ctx || getTripContext_('');
   var metaInput = payload.meta || {};
   var now = nowIso_();
-  var sheet = ss.getSheetByName(SHEET_META);
-  var existing = readMeta_(ss);
+  var sheet = ss.getSheetByName(ctx.metaSheet);
+  var existing = readMeta_(ss, ctx);
 
   var updates = {
     title: metaInput.title !== undefined ? sanitizeText_(metaInput.title, 80) : existing.publicMeta.title,
@@ -255,7 +305,7 @@ function handleSaveMeta_(ss, payload, user) {
   if (payload.pinChanged === true || metaInput.pin !== undefined) {
     newPin = sanitizeText_(metaInput.pin !== undefined ? metaInput.pin : '', 30);
     updates.pin = newPin;
-    syncPinProperty_(newPin);
+    syncPinProperty_(newPin, ctx);
   }
 
   var keys = Object.keys(updates);
@@ -274,8 +324,8 @@ function handleSaveMeta_(ss, payload, user) {
     sheet.getRange(targetRow, 1, 1, 4).setValues([rowData]);
   }
 
-  var rev = bumpRev_();
-  var fresh = readMeta_(ss);
+  var rev = bumpRev_(ctx);
+  var fresh = readMeta_(ss, ctx);
   return {
     ok: true,
     rev: rev,
@@ -284,11 +334,12 @@ function handleSaveMeta_(ss, payload, user) {
   };
 }
 
-function handleUpsertSchedule_(ss, payload, user) {
+function handleUpsertSchedule_(ss, payload, user, ctx) {
+  ctx = ctx || getTripContext_('');
   var item = payload.item || {};
   var force = Boolean(payload.force);
   var expectedVersion = payload.expectedVersion;
-  var sheet = ss.getSheetByName(SHEET_SCHEDULE);
+  var sheet = ss.getSheetByName(ctx.scheduleSheet);
   var found = findRowById_(sheet, item.id);
   var now = nowIso_();
 
@@ -300,7 +351,7 @@ function handleUpsertSchedule_(ss, payload, user) {
         conflict: true,
         entity: 'schedule',
         latestItem: existing,
-        rev: getRev_(),
+        rev: getRev_(ctx),
         message: '다른 가족(' + (existing.updatedBy || '가족') + ')이 방금 수정했어요.'
       };
     }
@@ -326,7 +377,7 @@ function handleUpsertSchedule_(ss, payload, user) {
 
     setPlainTextFormat_(sheet, found.rowIndex, 3);
     sheet.getRange(found.rowIndex, 1, 1, HEADERS.Schedule.length).setValues([scheduleToRow_(updated)]);
-    var rev = bumpRev_();
+    var rev = bumpRev_(ctx);
     return { ok: true, item: updated, rev: rev };
   }
 
@@ -352,15 +403,16 @@ function handleUpsertSchedule_(ss, payload, user) {
   var nextRow = sheet.getLastRow() + 1;
   setPlainTextFormat_(sheet, nextRow, 3);
   sheet.getRange(nextRow, 1, 1, HEADERS.Schedule.length).setValues([scheduleToRow_(created)]);
-  var newRev = bumpRev_();
+  var newRev = bumpRev_(ctx);
   return { ok: true, item: created, rev: newRev };
 }
 
-function handleUpsertRestaurant_(ss, payload, user) {
+function handleUpsertRestaurant_(ss, payload, user, ctx) {
+  ctx = ctx || getTripContext_('');
   var item = payload.item || {};
   var force = Boolean(payload.force);
   var expectedVersion = payload.expectedVersion;
-  var sheet = ss.getSheetByName(SHEET_RESTAURANTS);
+  var sheet = ss.getSheetByName(ctx.restaurantsSheet);
   var found = findRowById_(sheet, item.id);
   var now = nowIso_();
 
@@ -374,12 +426,12 @@ function handleUpsertRestaurant_(ss, payload, user) {
         conflict: true,
         entity: 'restaurant',
         latestItem: existing,
-        rev: getRev_(),
+        rev: getRev_(ctx),
         message: '다른 가족(' + (existing.updatedBy || '가족') + ')이 방금 수정했어요.'
       };
     }
 
-    // 중요: 식당 정보 수정 시 기존의 votes 배열은 서버 값을 그대로 보존!
+    // 중요: 장소 정보 수정 시 기존의 votes 배열은 서버 값을 그대로 보존!
     var updated = {
       id: existing.id,
       slot: sanitizeText_(item.slot !== undefined ? item.slot : existing.slot, 30) || 'd1_lunch',
@@ -396,11 +448,11 @@ function handleUpsertRestaurant_(ss, payload, user) {
     };
 
     if (!updated.name) {
-      return { ok: false, error: 'VALIDATION_ERROR', message: '식당 이름을 입력해 주세요.' };
+      return { ok: false, error: 'VALIDATION_ERROR', message: '장소 이름을 입력해 주세요.' };
     }
 
     sheet.getRange(found.rowIndex, 1, 1, HEADERS.Restaurants.length).setValues([restaurantToRow_(updated)]);
-    var rev = bumpRev_();
+    var rev = bumpRev_(ctx);
     return { ok: true, item: updated, rev: rev };
   }
 
@@ -421,19 +473,20 @@ function handleUpsertRestaurant_(ss, payload, user) {
   };
 
   if (!created.name) {
-    return { ok: false, error: 'VALIDATION_ERROR', message: '식당 이름을 입력해 주세요.' };
+    return { ok: false, error: 'VALIDATION_ERROR', message: '장소 이름을 입력해 주세요.' };
   }
 
   sheet.appendRow(restaurantToRow_(created));
-  var newRev = bumpRev_();
+  var newRev = bumpRev_(ctx);
   return { ok: true, item: created, rev: newRev };
 }
 
-function handleToggleVote_(ss, id, user) {
-  var sheet = ss.getSheetByName(SHEET_RESTAURANTS);
+function handleToggleVote_(ss, id, user, ctx) {
+  ctx = ctx || getTripContext_('');
+  var sheet = ss.getSheetByName(ctx.restaurantsSheet);
   var found = findRowById_(sheet, id);
   if (!found) {
-    return { ok: false, error: 'NOT_FOUND', message: '해당 식당을 찾을 수 없습니다.' };
+    return { ok: false, error: 'NOT_FOUND', message: '해당 장소를 찾을 수 없습니다.' };
   }
 
   var existing = rowToRestaurant_(found.row);
@@ -454,15 +507,16 @@ function handleToggleVote_(ss, id, user) {
   existing.updatedBy = user;
 
   sheet.getRange(found.rowIndex, 1, 1, HEADERS.Restaurants.length).setValues([restaurantToRow_(existing)]);
-  var rev = bumpRev_();
+  var rev = bumpRev_(ctx);
   return { ok: true, item: existing, voted: voted, rev: rev };
 }
 
-function handleUpsertChecklist_(ss, payload, user) {
+function handleUpsertChecklist_(ss, payload, user, ctx) {
+  ctx = ctx || getTripContext_('');
   var item = payload.item || {};
   var force = Boolean(payload.force);
   var expectedVersion = payload.expectedVersion;
-  var sheet = ss.getSheetByName(SHEET_CHECKLIST);
+  var sheet = ss.getSheetByName(ctx.checklistSheet);
   var found = findRowById_(sheet, item.id);
   var now = nowIso_();
 
@@ -474,7 +528,7 @@ function handleUpsertChecklist_(ss, payload, user) {
         conflict: true,
         entity: 'checklist',
         latestItem: existing,
-        rev: getRev_(),
+        rev: getRev_(ctx),
         message: '다른 가족(' + (existing.updatedBy || '가족') + ')이 방금 수정했어요.'
       };
     }
@@ -501,7 +555,7 @@ function handleUpsertChecklist_(ss, payload, user) {
     }
 
     sheet.getRange(found.rowIndex, 1, 1, HEADERS.Checklist.length).setValues([checklistToRow_(updated)]);
-    var rev = bumpRev_();
+    var rev = bumpRev_(ctx);
     return { ok: true, item: updated, rev: rev };
   }
 
@@ -522,12 +576,13 @@ function handleUpsertChecklist_(ss, payload, user) {
   }
 
   sheet.appendRow(checklistToRow_(created));
-  var newRev = bumpRev_();
+  var newRev = bumpRev_(ctx);
   return { ok: true, item: created, rev: newRev };
 }
 
-function handleToggleChecklist_(ss, payload, user) {
-  var sheet = ss.getSheetByName(SHEET_CHECKLIST);
+function handleToggleChecklist_(ss, payload, user, ctx) {
+  ctx = ctx || getTripContext_('');
+  var sheet = ss.getSheetByName(ctx.checklistSheet);
   var found = findRowById_(sheet, payload.id);
   if (!found) {
     return { ok: false, error: 'NOT_FOUND', message: '해당 항목을 찾을 수 없습니다.' };
@@ -542,15 +597,16 @@ function handleToggleChecklist_(ss, payload, user) {
   existing.updatedBy = user;
 
   sheet.getRange(found.rowIndex, 1, 1, HEADERS.Checklist.length).setValues([checklistToRow_(existing)]);
-  var rev = bumpRev_();
+  var rev = bumpRev_(ctx);
   return { ok: true, item: existing, rev: rev };
 }
 
-function handlePromoteRestaurant_(ss, payload, user) {
-  var restSheet = ss.getSheetByName(SHEET_RESTAURANTS);
+function handlePromoteRestaurant_(ss, payload, user, ctx) {
+  ctx = ctx || getTripContext_('');
+  var restSheet = ss.getSheetByName(ctx.restaurantsSheet);
   var found = findRowById_(restSheet, payload.restaurantId);
   if (!found) {
-    return { ok: false, error: 'NOT_FOUND', message: '식당 정보를 찾을 수 없습니다.' };
+    return { ok: false, error: 'NOT_FOUND', message: '장소 정보를 찾을 수 없습니다.' };
   }
 
   var rest = rowToRestaurant_(found.row);
@@ -580,22 +636,22 @@ function handlePromoteRestaurant_(ss, payload, user) {
     }
   };
 
-  return handleUpsertSchedule_(ss, schedulePayload, user);
+  return handleUpsertSchedule_(ss, schedulePayload, user, ctx);
 }
 
-function handleDeleteById_(ss, sheetName, id) {
+function handleDeleteById_(ss, sheetName, id, ctx) {
+  ctx = ctx || getTripContext_('');
   if (!id) {
     return { ok: false, error: 'VALIDATION_ERROR', message: '삭제할 항목 ID가 없습니다.' };
   }
   var sheet = ss.getSheetByName(sheetName);
   var found = findRowById_(sheet, id);
   if (!found) {
-    // 이미 다른 가족이 삭제한 경우 멱등하게 성공 처리
-    return { ok: true, deletedId: String(id), alreadyDeleted: true, rev: getRev_() };
+    return { ok: true, deletedId: String(id), alreadyDeleted: true, rev: getRev_(ctx) };
   }
 
   sheet.deleteRow(found.rowIndex);
-  var rev = bumpRev_();
+  var rev = bumpRev_(ctx);
   return { ok: true, deletedId: String(id), rev: rev };
 }
 
@@ -603,15 +659,21 @@ function handleDeleteById_(ss, sheetName, id) {
  * Sheet Helpers & Mappers
  * =========================== */
 
-function ensureSheets_(ss) {
-  var names = [SHEET_META, SHEET_SCHEDULE, SHEET_RESTAURANTS, SHEET_CHECKLIST];
-  for (var i = 0; i < names.length; i++) {
-    var name = names[i];
-    var sheet = ss.getSheetByName(name);
+function ensureSheets_(ss, ctx) {
+  ctx = ctx || getTripContext_('');
+  var specs = [
+    { name: ctx.metaSheet, headerKey: SHEET_META },
+    { name: ctx.scheduleSheet, headerKey: SHEET_SCHEDULE },
+    { name: ctx.restaurantsSheet, headerKey: SHEET_RESTAURANTS },
+    { name: ctx.checklistSheet, headerKey: SHEET_CHECKLIST }
+  ];
+  for (var i = 0; i < specs.length; i++) {
+    var spec = specs[i];
+    var sheet = ss.getSheetByName(spec.name);
     if (!sheet) {
-      sheet = ss.insertSheet(name);
+      sheet = ss.insertSheet(spec.name);
     }
-    var headers = HEADERS[name];
+    var headers = HEADERS[spec.headerKey];
     if (sheet.getLastRow() === 0) {
       sheet.appendRow(headers);
       try {
@@ -636,8 +698,9 @@ function findRowById_(sheet, id) {
   return null;
 }
 
-function readMeta_(ss) {
-  var sheet = ss.getSheetByName(SHEET_META);
+function readMeta_(ss, ctx) {
+  ctx = ctx || getTripContext_('');
+  var sheet = ss.getSheetByName(ctx.metaSheet);
   var values = sheet.getDataRange().getValues();
   var map = {};
   var latestUpdatedAt = '';
@@ -676,8 +739,9 @@ function readMeta_(ss) {
   };
 }
 
-function readSchedule_(ss) {
-  var sheet = ss.getSheetByName(SHEET_SCHEDULE);
+function readSchedule_(ss, ctx) {
+  ctx = ctx || getTripContext_('');
+  var sheet = ss.getSheetByName(ctx.scheduleSheet);
   var values = sheet.getDataRange().getValues();
   var list = [];
   for (var i = 1; i < values.length; i++) {
@@ -687,8 +751,9 @@ function readSchedule_(ss) {
   return list;
 }
 
-function readRestaurants_(ss) {
-  var sheet = ss.getSheetByName(SHEET_RESTAURANTS);
+function readRestaurants_(ss, ctx) {
+  ctx = ctx || getTripContext_('');
+  var sheet = ss.getSheetByName(ctx.restaurantsSheet);
   var values = sheet.getDataRange().getValues();
   var list = [];
   for (var i = 1; i < values.length; i++) {
@@ -698,8 +763,9 @@ function readRestaurants_(ss) {
   return list;
 }
 
-function readChecklist_(ss) {
-  var sheet = ss.getSheetByName(SHEET_CHECKLIST);
+function readChecklist_(ss, ctx) {
+  ctx = ctx || getTripContext_('');
+  var sheet = ss.getSheetByName(ctx.checklistSheet);
   var values = sheet.getDataRange().getValues();
   var list = [];
   for (var i = 1; i < values.length; i++) {
@@ -887,39 +953,43 @@ function checklistToRow_(item) {
  * Rev, PIN & Presence Helpers
  * =========================== */
 
-function getRev_() {
+function getRev_(ctx) {
+  ctx = ctx || getTripContext_('');
   var props = PropertiesService.getScriptProperties();
-  var val = props.getProperty(PROP_REV);
+  var val = props.getProperty(ctx.propRev);
   var num = Number(val);
   return isNaN(num) || num < 0 ? 0 : num;
 }
 
-function bumpRev_() {
+function bumpRev_(ctx) {
+  ctx = ctx || getTripContext_('');
   var props = PropertiesService.getScriptProperties();
-  var next = getRev_() + 1;
-  props.setProperty(PROP_REV, String(next));
+  var next = getRev_(ctx) + 1;
+  props.setProperty(ctx.propRev, String(next));
   return next;
 }
 
-function syncPinProperty_(pin) {
+function syncPinProperty_(pin, ctx) {
+  ctx = ctx || getTripContext_('');
   var props = PropertiesService.getScriptProperties();
-  props.setProperty(PROP_PIN, pin || '');
-  props.setProperty(PROP_PIN_LOADED, '1');
+  props.setProperty(ctx.propPin, pin || '');
+  props.setProperty(ctx.propPinLoaded, '1');
 }
 
-function getStoredPinFast_(ss) {
+function getStoredPinFast_(ss, ctx) {
+  ctx = ctx || getTripContext_('');
   var props = PropertiesService.getScriptProperties();
-  if (props.getProperty(PROP_PIN_LOADED) === '1') {
-    return props.getProperty(PROP_PIN) || '';
+  if (props.getProperty(ctx.propPinLoaded) === '1') {
+    return props.getProperty(ctx.propPin) || '';
   }
-  ensureSheets_(ss);
-  var meta = readMeta_(ss);
-  syncPinProperty_(meta.pin);
+  ensureSheets_(ss, ctx);
+  var meta = readMeta_(ss, ctx);
+  syncPinProperty_(meta.pin, ctx);
   return meta.pin;
 }
 
-function verifyPin_(ss, providedPin) {
-  var storedPin = getStoredPinFast_(ss);
+function verifyPin_(ss, providedPin, ctx) {
+  var storedPin = getStoredPinFast_(ss, ctx);
   return checkPinMatch_(storedPin, providedPin);
 }
 
@@ -945,12 +1015,13 @@ function checkPinMatch_(storedPin, providedPin) {
   return null;
 }
 
-function touchPresence_(user) {
+function touchPresence_(user, ctx) {
+  ctx = ctx || getTripContext_('');
   var cache = CacheService.getScriptCache();
   var now = Date.now();
   var map = {};
   try {
-    var raw = cache.get(CACHE_PRESENCE);
+    var raw = cache.get(ctx.cachePresence);
     if (raw) {
       map = JSON.parse(raw) || {};
     }
@@ -973,7 +1044,7 @@ function touchPresence_(user) {
   }
 
   try {
-    cache.put(CACHE_PRESENCE, JSON.stringify(cleaned), 120);
+    cache.put(ctx.cachePresence, JSON.stringify(cleaned), 120);
   } catch (e2) {
     // ignore cache error
   }
