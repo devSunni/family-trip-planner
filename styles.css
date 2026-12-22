@@ -2286,7 +2286,7 @@ body.header-compact .top-header .trip-title {
 
 .places-map-canvas {
   width: 100%;
-  height: clamp(430px, 64dvh, 580px);
+  height: clamp(390px, calc(100dvh - 368px), 480px);
   z-index: 1;
   font-family: var(--font);
 }
