@@ -16,11 +16,14 @@ import {
   parseScheduleMemoAndDay,
   normalizeTime,
   normalizeDate
-} from './constants.js?v=17';
-import { STORAGE_KEYS, extractFirstUrl, normalizeTripId } from './share.js?v=17';
+} from './constants.js?v=18';
+import { STORAGE_KEYS, extractFirstUrl, normalizeTripId } from './share.js?v=18';
 
 export const PRESENCE_TTL_MS = 45000;
 export const PRESENCE_CLIENT_ID_KEY = 'jtravel_client_id';
+export const FIREBASE_AUTH_SIGNUP_URL = 'https://identitytoolkit.googleapis.com/v1/accounts:signUp';
+export const FIREBASE_AUTH_REFRESH_URL = 'https://securetoken.googleapis.com/v1/token';
+const FIREBASE_TOKEN_REFRESH_BUFFER_MS = 5 * 60 * 1000;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -294,25 +297,40 @@ export class FirebaseRealtimeClient {
   constructor({
     apiUrl,
     tripId = '',
+    firebaseApiKey = '',
     fetchImpl,
     eventSourceImpl,
+    storageImpl,
     sessionStorageImpl,
+    nowImpl,
     maxRetries = 3,
     baseDelayMs = 350
   } = {}) {
     this.apiUrl = String(apiUrl || '').trim().replace(/\/+$/, '');
     this.tripId = normalizeTripId(tripId);
+    this.firebaseApiKey = String(firebaseApiKey || '').trim();
     this.fetchImpl = fetchImpl || ((...args) => globalThis.fetch(...args));
     this.eventSourceImpl = eventSourceImpl;
+    this.storage = storageImpl !== undefined
+      ? storageImpl
+      : (typeof localStorage !== 'undefined' ? localStorage : null);
+    this.nowImpl = typeof nowImpl === 'function' ? nowImpl : () => Date.now();
     this.clientId = getOrCreateTabClientId(sessionStorageImpl);
     this.maxRetries = maxRetries;
     this.baseDelayMs = baseDelayMs;
     this._mirror = {};
     this._hasMirror = false;
+    this._authState = null;
+    this._authPromise = null;
+    this._forceAuthPromise = null;
   }
 
-  setApiUrl(url) {
+  setApiUrl(url, firebaseApiKey) {
     this.apiUrl = String(url || '').trim().replace(/\/+$/, '');
+    if (firebaseApiKey !== undefined) {
+      this.firebaseApiKey = String(firebaseApiKey || '').trim();
+      this._authState = null;
+    }
     this._mirror = {};
     this._hasMirror = false;
   }
@@ -326,6 +344,188 @@ export class FirebaseRealtimeClient {
   getTripPath() {
     const key = this.tripId || 'default';
     return `${this.apiUrl}/trips/${encodeURIComponent(key)}`;
+  }
+
+  _buildDbUrl(pathSuffix = '', idToken = '') {
+    const base = `${this.getTripPath()}${pathSuffix}.json`;
+    return idToken ? `${base}?auth=${encodeURIComponent(idToken)}` : base;
+  }
+
+  _loadCachedAuth() {
+    if (!this.firebaseApiKey || !this.storage) return null;
+    try {
+      const raw = this.storage.getItem(STORAGE_KEYS.FIREBASE_AUTH);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (
+        parsed &&
+        parsed.apiKey === this.firebaseApiKey &&
+        typeof parsed.idToken === 'string' && parsed.idToken &&
+        typeof parsed.refreshToken === 'string' && parsed.refreshToken &&
+        typeof parsed.uid === 'string' && parsed.uid &&
+        Number.isFinite(Number(parsed.expiresAt))
+      ) {
+        return {
+          apiKey: parsed.apiKey,
+          idToken: parsed.idToken,
+          refreshToken: parsed.refreshToken,
+          uid: parsed.uid,
+          expiresAt: Number(parsed.expiresAt)
+        };
+      }
+    } catch {
+      // ignore corrupted/restricted storage
+    }
+    return null;
+  }
+
+  _saveCachedAuth(authState) {
+    this._authState = authState;
+    if (!this.storage) return;
+    try {
+      this.storage.setItem(STORAGE_KEYS.FIREBASE_AUTH, JSON.stringify(authState));
+    } catch {
+      // ignore quota/private mode errors
+    }
+  }
+
+  _clearCachedAuth() {
+    this._authState = null;
+    if (!this.storage) return;
+    try {
+      this.storage.removeItem(STORAGE_KEYS.FIREBASE_AUTH);
+    } catch {
+      // ignore
+    }
+  }
+
+  getAuthUid() {
+    if (!this.firebaseApiKey) return '';
+    if (!this._authState) {
+      this._authState = this._loadCachedAuth();
+    }
+    return this._authState?.uid || '';
+  }
+
+  _getPresenceKey() {
+    if (this.firebaseApiKey) {
+      const uid = this.getAuthUid();
+      if (uid) return uid;
+    }
+    return this.clientId;
+  }
+
+  async _readResponseJsonSafe(response) {
+    if (typeof response.text === 'function') {
+      const text = await response.text();
+      if (!text || !text.trim()) return null;
+      return JSON.parse(text);
+    }
+    if (typeof response.json === 'function') {
+      return response.json();
+    }
+    return null;
+  }
+
+  async _signInOrRefreshAnonymous() {
+    const apiKey = this.firebaseApiKey;
+    const keyParam = encodeURIComponent(apiKey);
+    const existingRefreshToken = this._authState?.refreshToken || '';
+
+    // 1) 기존 익명 refreshToken이 있으면 동일 UID로 ID 토큰만 조용히 갱신
+    if (existingRefreshToken) {
+      const refreshRes = await this.fetchImpl(`${FIREBASE_AUTH_REFRESH_URL}?key=${keyParam}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(existingRefreshToken)}`
+      });
+      if (refreshRes.ok) {
+        const data = await this._readResponseJsonSafe(refreshRes);
+        if (data && data.id_token) {
+          const expiresInSec = Number(data.expires_in) || 3600;
+          const nextState = {
+            apiKey,
+            idToken: String(data.id_token),
+            refreshToken: String(data.refresh_token || existingRefreshToken),
+            uid: String(data.user_id || this._authState?.uid || ''),
+            expiresAt: this.nowImpl() + expiresInSec * 1000
+          };
+          this._saveCachedAuth(nextState);
+          return nextState.idToken;
+        }
+      } else if (refreshRes.status >= 400 && refreshRes.status < 500) {
+        // 만료/삭제된 익명 계정이면 새 익명 계정으로 자동 재발급
+        this._clearCachedAuth();
+      } else {
+        const err = new Error(`Firebase 인증 토큰 갱신 실패 (HTTP ${refreshRes.status})`);
+        err.status = refreshRes.status;
+        throw err;
+      }
+    }
+
+    // 2) 최초 접속 또는 리프레시 토큰 만료 시 무로그인 백그라운드 익명 계정 자동 발급
+    const signUpRes = await this.fetchImpl(`${FIREBASE_AUTH_SIGNUP_URL}?key=${keyParam}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ returnSecureToken: true })
+    });
+    if (!signUpRes.ok) {
+      const err = new Error(`Firebase 익명 인증 실패 (HTTP ${signUpRes.status})`);
+      err.status = signUpRes.status;
+      throw err;
+    }
+    const data = await this._readResponseJsonSafe(signUpRes);
+    if (!data || !data.idToken || !data.localId) {
+      throw new Error('Firebase 익명 인증 응답이 올바르지 않습니다.');
+    }
+    const expiresInSec = Number(data.expiresIn) || 3600;
+    const nextState = {
+      apiKey,
+      idToken: String(data.idToken),
+      refreshToken: String(data.refreshToken || ''),
+      uid: String(data.localId),
+      expiresAt: this.nowImpl() + expiresInSec * 1000
+    };
+    this._saveCachedAuth(nextState);
+    return nextState.idToken;
+  }
+
+  /**
+   * 백그라운드 익명 인증 ID 토큰 확보 (동시 호출 중복 제거 + 5분 전 선제 자동 갱신)
+   */
+  async ensureAuthToken({ forceRefresh = false } = {}) {
+    if (!this.firebaseApiKey) return '';
+
+    if (!this._authState) {
+      this._authState = this._loadCachedAuth();
+    }
+
+    const now = this.nowImpl();
+    if (
+      !forceRefresh &&
+      this._authState?.idToken &&
+      now < this._authState.expiresAt - FIREBASE_TOKEN_REFRESH_BUFFER_MS
+    ) {
+      return this._authState.idToken;
+    }
+
+    if (forceRefresh) {
+      if (this._forceAuthPromise) return this._forceAuthPromise;
+      const run = this._signInOrRefreshAnonymous().finally(() => {
+        if (this._forceAuthPromise === run) this._forceAuthPromise = null;
+        if (this._authPromise === run) this._authPromise = null;
+      });
+      this._forceAuthPromise = run;
+      this._authPromise = run;
+      return run;
+    }
+
+    if (this._authPromise) return this._authPromise;
+    const run = this._signInOrRefreshAnonymous().finally(() => {
+      if (this._authPromise === run) this._authPromise = null;
+    });
+    this._authPromise = run;
+    return run;
   }
 
   getLatestMirrorResponse({ pin = '', now = Date.now() } = {}) {
@@ -353,31 +553,33 @@ export class FirebaseRealtimeClient {
   }
 
   async _requestJson(pathSuffix = '', { method = 'GET', body, keepalive = false, retries } = {}) {
-    const url = `${this.getTripPath()}${pathSuffix}.json`;
     const exec = async () => {
-      const options = { method };
-      if (body !== undefined) {
-        options.headers = { 'Content-Type': 'application/json' };
-        options.body = JSON.stringify(body);
+      let idToken = await this.ensureAuthToken();
+      let authRetried = false;
+
+      while (true) {
+        const url = this._buildDbUrl(pathSuffix, idToken);
+        const options = { method };
+        if (body !== undefined) {
+          options.headers = { 'Content-Type': 'application/json' };
+          options.body = JSON.stringify(body);
+        }
+        if (keepalive) {
+          options.keepalive = true;
+        }
+        const response = await this.fetchImpl(url, options);
+        if (response.status === 401 && this.firebaseApiKey && !authRetried) {
+          authRetried = true;
+          idToken = await this.ensureAuthToken({ forceRefresh: true });
+          continue;
+        }
+        if (!response.ok) {
+          const err = new Error(`Firebase HTTP ${response.status}`);
+          err.status = response.status;
+          throw err;
+        }
+        return this._readResponseJsonSafe(response);
       }
-      if (keepalive) {
-        options.keepalive = true;
-      }
-      const response = await this.fetchImpl(url, options);
-      if (!response.ok) {
-        const err = new Error(`Firebase HTTP ${response.status}`);
-        err.status = response.status;
-        throw err;
-      }
-      if (typeof response.text === 'function') {
-        const text = await response.text();
-        if (!text || !text.trim()) return null;
-        return JSON.parse(text);
-      }
-      if (typeof response.json === 'function') {
-        return response.json();
-      }
-      return null;
     };
 
     if (keepalive || retries === 1) {
@@ -713,9 +915,11 @@ export class FirebaseRealtimeClient {
 
   async heartbeatPresence({ user } = {}) {
     const me = String(user || DEFAULT_USER_NAME).trim() || DEFAULT_USER_NAME;
-    const payload = { name: me, lastSeen: Date.now() };
     try {
-      await this._requestJson(`/presence/${encodeURIComponent(this.clientId)}`, {
+      await this.ensureAuthToken();
+      const presenceKey = this._getPresenceKey();
+      const payload = { name: me, lastSeen: this.nowImpl() };
+      await this._requestJson(`/presence/${encodeURIComponent(presenceKey)}`, {
         method: 'PUT',
         body: payload,
         retries: 1
@@ -728,7 +932,12 @@ export class FirebaseRealtimeClient {
 
   clearPresence() {
     try {
-      const url = `${this.getTripPath()}/presence/${encodeURIComponent(this.clientId)}.json`;
+      if (this.firebaseApiKey && !this._authState) {
+        this._authState = this._loadCachedAuth();
+      }
+      const presenceKey = this._getPresenceKey();
+      const idToken = this.firebaseApiKey ? (this._authState?.idToken || '') : '';
+      const url = this._buildDbUrl(`/presence/${encodeURIComponent(presenceKey)}`, idToken);
       const maybePromise = this.fetchImpl(url, {
         method: 'DELETE',
         keepalive: true
@@ -761,9 +970,14 @@ export class FirebaseRealtimeClient {
     let closed = false;
     let es = null;
     let reconnectTimer = null;
+    let proactiveRefreshTimer = null;
     let retryAttempt = 0;
 
     const cleanupEs = () => {
+      if (proactiveRefreshTimer) {
+        clearTimeout(proactiveRefreshTimer);
+        proactiveRefreshTimer = null;
+      }
       if (es) {
         try {
           es.close();
@@ -774,16 +988,34 @@ export class FirebaseRealtimeClient {
       }
     };
 
-    const scheduleReconnect = () => {
+    const scheduleProactiveRefresh = () => {
+      if (closed || !this.firebaseApiKey || !this._authState?.expiresAt) return;
+      if (proactiveRefreshTimer) {
+        clearTimeout(proactiveRefreshTimer);
+        proactiveRefreshTimer = null;
+      }
+      const delay = Math.max(60000, this._authState.expiresAt - this.nowImpl() - 4 * 60 * 1000);
+      proactiveRefreshTimer = setTimeout(() => {
+        if (!closed) connect({ forceAuthRefresh: true });
+      }, delay);
+      if (typeof proactiveRefreshTimer.unref === 'function') {
+        proactiveRefreshTimer.unref();
+      }
+    };
+
+    const scheduleReconnect = ({ forceAuthRefresh = false, immediate = false } = {}) => {
       if (closed) return;
       cleanupEs();
       if (onStatus) onStatus('reconnecting');
-      const delay = Math.min(30000, 1000 * Math.pow(2, Math.min(retryAttempt, 5)));
-      retryAttempt += 1;
+      const delay = immediate ? 0 : Math.min(30000, 1000 * Math.pow(2, Math.min(retryAttempt, 5)));
+      if (!immediate) retryAttempt += 1;
       clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(() => {
-        if (!closed) connect();
+        if (!closed) connect({ forceAuthRefresh });
       }, delay);
+      if (typeof reconnectTimer.unref === 'function') {
+        reconnectTimer.unref();
+      }
     };
 
     const handleSseEvent = (type, event) => {
@@ -803,16 +1035,30 @@ export class FirebaseRealtimeClient {
       if (onSnapshot) onSnapshot(normalized);
     };
 
-    const connect = () => {
+    const connect = async ({ forceAuthRefresh = false } = {}) => {
       if (closed) return;
       cleanupEs();
       if (onStatus) onStatus(retryAttempt === 0 ? 'connecting' : 'reconnecting');
+
+      let idToken = '';
+      if (this.firebaseApiKey) {
+        try {
+          idToken = await this.ensureAuthToken({ forceRefresh: forceAuthRefresh });
+        } catch {
+          scheduleReconnect({ forceAuthRefresh: false });
+          return;
+        }
+        if (closed) return;
+      }
+
       try {
-        es = new EventSourceCtor(`${this.getTripPath()}.json`);
+        es = new EventSourceCtor(this._buildDbUrl('', idToken));
       } catch {
-        scheduleReconnect();
+        scheduleReconnect({ forceAuthRefresh: false });
         return;
       }
+
+      scheduleProactiveRefresh();
 
       es.onopen = () => {
         if (closed) return;
@@ -827,11 +1073,11 @@ export class FirebaseRealtimeClient {
         retryAttempt = 0;
         if (onStatus) onStatus('connected');
       });
-      es.addEventListener('cancel', () => scheduleReconnect());
-      es.addEventListener('auth_revoked', () => scheduleReconnect());
+      es.addEventListener('cancel', () => scheduleReconnect({ forceAuthRefresh: Boolean(this.firebaseApiKey) }));
+      es.addEventListener('auth_revoked', () => scheduleReconnect({ forceAuthRefresh: true, immediate: true }));
 
       es.onerror = () => {
-        scheduleReconnect();
+        scheduleReconnect({ forceAuthRefresh: Boolean(this.firebaseApiKey && retryAttempt >= 1) });
       };
     };
 

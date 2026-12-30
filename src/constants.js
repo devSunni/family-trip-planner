@@ -179,6 +179,12 @@ export function calculateTripDaysFromRange(startDateStr, endDateStr, fallback = 
  */
 export const DEFAULT_API_URL = 'https://jtravel-66d59-default-rtdb.asia-southeast1.firebasedatabase.app';
 
+/**
+ * 기본 Firebase 프로젝트(jtravel-66d59)의 공개 웹 API 키 (백그라운드 무로그인 익명 인증용)
+ * Firebase 웹 API 키는 클라이언트 식별자이며, 실제 접근 제어는 Firebase Security Rules(auth != null)가 담당합니다.
+ */
+export const DEFAULT_FIREBASE_API_KEY = 'AIzaSyCMBXSFTi91uz8f8Gx0xuMYZRSdRlhdQvU';
+
 export const LEGACY_DEFAULT_APPS_SCRIPT_DEPLOYMENT_ID = 'AKfycbzGg_DWhj-eK_NORDbk58CLrlhjQoMq-9bDKQggdCJSmsnAx70g7WxNbupvbSCmfgdaoQ';
 
 export const LEGACY_DEFAULT_APPS_SCRIPT_URL = `https://script.google.com/macros/s/${LEGACY_DEFAULT_APPS_SCRIPT_DEPLOYMENT_ID}/exec`;

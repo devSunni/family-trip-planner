@@ -3,14 +3,18 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FirebaseRealtimeClient } from '../src/api.js';
+import {
+  FirebaseRealtimeClient,
+  FIREBASE_AUTH_SIGNUP_URL,
+  FIREBASE_AUTH_REFRESH_URL
+} from '../src/api.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RULES_PATH = path.resolve(__dirname, '../database.rules.json');
 const RULES_DOC = JSON.parse(fs.readFileSync(RULES_PATH, 'utf8'));
 
 /**
- * 경량 Firebase Realtime Database Security Rules 시뮬레이터
+ * 경량 Firebase Realtime Database Security Rules 시뮬레이터 (auth 컨텍스트 포함)
  * - .read / .write 는 상위 -> 하위 캐스케이딩(OR) 평가
  * - .validate 는 쓰기 결과(newData)가 존재할 때 조상·대상·하위 노드에 대해 AND 평가
  */
@@ -42,34 +46,19 @@ function makeSnapshot(val) {
   };
 }
 
-function evalExpr(expr, { data, newData, vars }) {
+function evalExpr(expr, { auth = null, data, newData, vars }) {
   if (typeof expr === 'boolean') return expr;
   if (typeof expr !== 'string') return false;
 
-  // Firebase RTDB String.prototype.matches 호환 helper
-  const patchedString = (str) => ({
-    length: str.length,
-    matches: (re) => re.test(str),
-    valueOf: () => str,
-    toString: () => str
-  });
+  const envNames = ['auth', 'data', 'newData', ...Object.keys(vars)];
 
-  const envNames = ['data', 'newData', ...Object.keys(vars)];
-  const envVals = [
-    data,
-    newData,
-    ...Object.values(vars).map((v) => patchedString(String(v)))
-  ];
-
-  // newData.val().matches(...) 지원을 위해 String.prototype.matches 일시 바인딩
+  // newData.val().matches(...) 및 $var.matches(...) 지원
   const prevMatches = String.prototype.matches;
   String.prototype.matches = function matches(re) {
     return re.test(String(this));
   };
   try {
-    // RTDB 규칙에서 $var === newData.val() 비교 시 primitive 비교가 되도록 $var는 문자열 그대로 넘기고
-    // String.prototype.matches 를 통해 $var.matches(...) 지원
-    const primitiveVals = [data, newData, ...Object.values(vars).map((v) => String(v))];
+    const primitiveVals = [auth, data, newData, ...Object.values(vars).map((v) => String(v))];
     const fn = new Function(...envNames, `"use strict"; return Boolean(${expr});`);
     return fn(...primitiveVals);
   } finally {
@@ -158,14 +147,14 @@ function applyMutation(db, segments, value, method) {
   return pruneEmpty(next);
 }
 
-function checkRead(rulesRoot, db, segments) {
+function checkRead(rulesRoot, db, segments, auth) {
   let node = rulesRoot;
   const vars = {};
   for (let i = 0; i <= segments.length; i += 1) {
     if (node && Object.prototype.hasOwnProperty.call(node, '.read')) {
       const subPath = segments.slice(0, i);
       const data = makeSnapshot(getAt(db, subPath));
-      if (evalExpr(node['.read'], { data, newData: data, vars })) {
+      if (evalExpr(node['.read'], { auth, data, newData: data, vars })) {
         return true;
       }
     }
@@ -178,12 +167,13 @@ function checkRead(rulesRoot, db, segments) {
   return false;
 }
 
-function validateTree(ruleNode, oldVal, newVal, vars) {
+function validateTree(ruleNode, oldVal, newVal, vars, auth) {
   if (newVal === null || newVal === undefined) return true;
   if (!ruleNode) return true;
 
   if (Object.prototype.hasOwnProperty.call(ruleNode, '.validate')) {
     const ok = evalExpr(ruleNode['.validate'], {
+      auth,
       data: makeSnapshot(oldVal),
       newData: makeSnapshot(newVal),
       vars
@@ -197,7 +187,7 @@ function validateTree(ruleNode, oldVal, newVal, vars) {
       if (!matched) continue;
       const nextVars = matched.wildcardName ? { ...vars, [matched.wildcardName]: k } : vars;
       const childOldVal = oldVal && typeof oldVal === 'object' ? oldVal[k] : null;
-      if (!validateTree(matched.node, childOldVal, childNewVal, nextVars)) {
+      if (!validateTree(matched.node, childOldVal, childNewVal, nextVars, auth)) {
         return false;
       }
     }
@@ -205,7 +195,7 @@ function validateTree(ruleNode, oldVal, newVal, vars) {
   return true;
 }
 
-function checkWrite(rulesRoot, db, segments, value, method) {
+function checkWrite(rulesRoot, db, segments, value, method, auth) {
   const nextDb = applyMutation(db, segments, value, method);
 
   // 1) .write 캐스케이드 체크 (루트 -> 대상 경로)
@@ -219,6 +209,7 @@ function checkWrite(rulesRoot, db, segments, value, method) {
     chain.push({ node, subPath, vars: { ...vars } });
     if (node && Object.prototype.hasOwnProperty.call(node, '.write')) {
       const ok = evalExpr(node['.write'], {
+        auth,
         data: makeSnapshot(getAt(db, subPath)),
         newData: makeSnapshot(getAt(nextDb, subPath)),
         vars
@@ -244,6 +235,7 @@ function checkWrite(rulesRoot, db, segments, value, method) {
     const ancNewVal = getAt(nextDb, subPath);
     if (ancNewVal === null || ancNewVal === undefined) continue;
     const ok = evalExpr(ancNode['.validate'], {
+      auth,
       data: makeSnapshot(getAt(db, subPath)),
       newData: makeSnapshot(ancNewVal),
       vars: ancVars
@@ -256,7 +248,7 @@ function checkWrite(rulesRoot, db, segments, value, method) {
   const targetOld = getAt(db, segments);
   const targetNew = getAt(nextDb, segments);
   if (targetNew !== null && targetNew !== undefined) {
-    if (!validateTree(targetEntry.node, targetOld, targetNew, targetEntry.vars)) {
+    if (!validateTree(targetEntry.node, targetOld, targetNew, targetEntry.vars, auth)) {
       return { ok: false, reason: `VALIDATE_DENIED:${segments.join('/')}`, nextDb: db };
     }
   }
@@ -264,9 +256,30 @@ function checkWrite(rulesRoot, db, segments, value, method) {
   return { ok: true, nextDb };
 }
 
-function createRuleEnforcedMockServer(initialDb = {}) {
+function createMemoryStorage() {
+  const m = new Map();
+  return {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k)
+  };
+}
+
+function createRuleEnforcedMockServer(initialDb = {}, { validApiKey = 'TEST_API_KEY' } = {}) {
   let db = pruneEmpty(clone(initialDb)) || {};
   const rulesRoot = RULES_DOC.rules;
+  const activeTokens = new Map(); // idToken -> { uid, provider: 'anonymous' }
+  const refreshTokens = new Map(); // refreshToken -> uid
+  let seq = 0;
+
+  const issueTokenForUid = (uid) => {
+    seq += 1;
+    const idToken = `tok_${uid}_${seq}`;
+    const refreshToken = `ref_${uid}`;
+    activeTokens.set(idToken, { uid, provider: 'anonymous' });
+    refreshTokens.set(refreshToken, uid);
+    return { idToken, refreshToken, uid };
+  };
 
   const parseSegments = (urlStr) => {
     const u = new URL(urlStr);
@@ -275,11 +288,65 @@ function createRuleEnforcedMockServer(initialDb = {}) {
   };
 
   const fetchImpl = async (urlStr, options = {}) => {
+    // 1) Mock Firebase Anonymous Sign-Up API
+    if (urlStr.startsWith(FIREBASE_AUTH_SIGNUP_URL)) {
+      const u = new URL(urlStr);
+      if (u.searchParams.get('key') !== validApiKey) {
+        return { ok: false, status: 400, text: async () => JSON.stringify({ error: { message: 'API_KEY_INVALID' } }) };
+      }
+      seq += 1;
+      const uid = `anonUid${seq}`;
+      const issued = issueTokenForUid(uid);
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          idToken: issued.idToken,
+          refreshToken: issued.refreshToken,
+          expiresIn: '3600',
+          localId: issued.uid
+        })
+      };
+    }
+
+    // 2) Mock Firebase Secure Token Refresh API
+    if (urlStr.startsWith(FIREBASE_AUTH_REFRESH_URL)) {
+      const u = new URL(urlStr);
+      if (u.searchParams.get('key') !== validApiKey) {
+        return { ok: false, status: 400, text: async () => JSON.stringify({ error: { message: 'API_KEY_INVALID' } }) };
+      }
+      const params = new URLSearchParams(String(options.body || ''));
+      const ref = params.get('refresh_token') || '';
+      const uid = refreshTokens.get(ref);
+      if (!uid) {
+        return { ok: false, status: 400, text: async () => JSON.stringify({ error: { message: 'INVALID_REFRESH_TOKEN' } }) };
+      }
+      const issued = issueTokenForUid(uid);
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          id_token: issued.idToken,
+          refresh_token: issued.refreshToken,
+          expires_in: '3600',
+          user_id: uid
+        })
+      };
+    }
+
+    // 3) Mock Firebase RTDB with Rules + auth evaluation
+    const u = new URL(urlStr);
+    const token = u.searchParams.get('auth') || '';
+    const auth = token && activeTokens.has(token) ? activeTokens.get(token) : null;
+    if (token && !auth) {
+      return { ok: false, status: 401, text: async () => JSON.stringify({ error: 'Auth token is expired' }) };
+    }
+
     const method = String(options.method || 'GET').toUpperCase();
     const segments = parseSegments(urlStr);
 
     if (method === 'GET') {
-      if (!checkRead(rulesRoot, db, segments)) {
+      if (!checkRead(rulesRoot, db, segments, auth)) {
         return { ok: false, status: 401, text: async () => JSON.stringify({ error: 'Permission denied' }) };
       }
       const data = getAt(db, segments);
@@ -287,7 +354,7 @@ function createRuleEnforcedMockServer(initialDb = {}) {
     }
 
     const body = options.body !== undefined ? JSON.parse(options.body) : null;
-    const res = checkWrite(rulesRoot, db, segments, body, method);
+    const res = checkWrite(rulesRoot, db, segments, body, method, auth);
     if (!res.ok) {
       return { ok: false, status: 401, text: async () => JSON.stringify({ error: 'Permission denied', detail: res.reason }) };
     }
@@ -297,11 +364,13 @@ function createRuleEnforcedMockServer(initialDb = {}) {
 
   return {
     fetchImpl,
-    getDb: () => clone(db)
+    getDb: () => clone(db),
+    issueTokenForUid,
+    revokeToken: (token) => activeTokens.delete(token)
   };
 }
 
-test('database.rules.json: 루트와 /trips 목록 읽기·쓰기가 모두 명시적으로 차단되어 있음', () => {
+test('database.rules.json: 루트·목록 차단, 모든 읽기/쓰기에 auth != null 및 presence 본인 UID 소유권 강제', () => {
   assert.equal(RULES_DOC.rules['.read'], false);
   assert.equal(RULES_DOC.rules['.write'], false);
   assert.equal(RULES_DOC.rules.trips['.read'], false);
@@ -311,22 +380,37 @@ test('database.rules.json: 루트와 /trips 목록 읽기·쓰기가 모두 명�
   assert.equal(RULES_DOC.rules.trips.$tripId.restaurants['.write'], false);
   assert.equal(RULES_DOC.rules.trips.$tripId.checklist['.write'], false);
   assert.equal(RULES_DOC.rules.trips.$tripId.presence['.write'], false);
+
+  // 모든 허용 규칙에 auth != null 포함 확인
+  assert.match(RULES_DOC.rules.trips.$tripId['.read'], /auth != null/);
+  assert.match(RULES_DOC.rules.trips.$tripId.meta['.write'], /auth != null/);
+  assert.match(RULES_DOC.rules.trips.$tripId.schedule.$itemId['.write'], /auth != null/);
+  assert.match(RULES_DOC.rules.trips.$tripId.restaurants.$itemId['.write'], /auth != null/);
+  assert.match(RULES_DOC.rules.trips.$tripId.checklist.$itemId['.write'], /auth != null/);
+  assert.match(RULES_DOC.rules.trips.$tripId.presence.$uid['.write'], /auth != null && auth\.uid === \$uid/);
+
+  // RTDB 호환성: 중괄호 수량자({1,24} 등) 미사용 확인
+  const rawJson = fs.readFileSync(RULES_PATH, 'utf8');
+  assert.equal(/\{[0-9]+,[0-9]*\}/.test(rawJson), false, 'RTDB 정규식에 {n,m} 수량자 대신 .length + 단순 정규식을 사용해야 함');
 });
 
-test('database.rules.json: FirebaseRealtimeClient의 모든 정상 CRUD·투표·체크·접속자·여행분리 동작 허용', async () => {
+test('database.rules.json: 익명 인증된 FirebaseRealtimeClient의 모든 정상 CRUD·투표·체크·접속자·여행분리 동작 허용', async () => {
   const server = createRuleEnforcedMockServer();
   const baseUrl = 'https://jtravel-66d59-default-rtdb.asia-southeast1.firebasedatabase.app';
 
   const client = new FirebaseRealtimeClient({
     apiUrl: baseUrl,
     tripId: '',
+    firebaseApiKey: 'TEST_API_KEY',
+    storageImpl: createMemoryStorage(),
     fetchImpl: server.fetchImpl,
     maxRetries: 1
   });
 
-  // 1) 빈 여행 조회
+  // 1) 빈 여행 조회 (자동 익명 인증 수행)
   const initial = await client.getAll();
   assert.equal(initial.ok, true);
+  assert.ok(client.getAuthUid().startsWith('anonUid'));
 
   // 2) 메타 저장 (신규 생성 + 부분 PATCH + PIN/관리자 PIN)
   const metaRes1 = await client.saveMeta({
@@ -372,7 +456,7 @@ test('database.rules.json: FirebaseRealtimeClient의 모든 정상 CRUD·투표�
   });
   assert.equal(schEdit.ok, true);
 
-  // 4) 장소 추가(autoVote + tags) · 수정(PATCH 투표 보존) · 투표 토글(한글 닉네임) · 일정 반영 · 삭제
+  // 4) 장소 추가(autoVote + tags) · 수정(PATCH 투표 보존) · 투표 토글(긴 한글 닉네임 포함) · 일정 반영 · 삭제
   const restAdd = await client.upsertRestaurant({
     item: {
       slot: 'place_food',
@@ -388,7 +472,8 @@ test('database.rules.json: FirebaseRealtimeClient의 모든 정상 CRUD·투표�
   });
   assert.equal(restAdd.ok, true);
 
-  const voteMom = await client.toggleVote({ id: restAdd.item.id, user: '엄마' });
+  const longKoreanName = '경주여행정말기대되는우리막내딸입니다';
+  const voteMom = await client.toggleVote({ id: restAdd.item.id, user: longKoreanName });
   assert.equal(voteMom.ok, true);
   assert.equal(voteMom.voted, true);
 
@@ -400,7 +485,7 @@ test('database.rules.json: FirebaseRealtimeClient의 모든 정상 CRUD·투표�
   assert.equal(restEdit.ok, true);
   assert.equal(restEdit.item.votes.length, 2);
 
-  const unvoteMom = await client.toggleVote({ id: restAdd.item.id, user: '엄마' });
+  const unvoteMom = await client.toggleVote({ id: restAdd.item.id, user: longKoreanName });
   assert.equal(unvoteMom.ok, true);
   assert.equal(unvoteMom.voted, false);
 
@@ -412,7 +497,7 @@ test('database.rules.json: FirebaseRealtimeClient의 모든 정상 CRUD·투표�
   });
   assert.equal(promoted.ok, true);
 
-  // 5) 체크리스트 추가 · 토글(PATCH) · 수정 · 삭제
+  // 5) 체크리스트 추가 · 토글(PATCH) · 삭제
   const chkAdd = await client.upsertChecklist({
     item: { category: 'packing', text: '보조배터리 챙기기' },
     user: '엄마'
@@ -426,10 +511,13 @@ test('database.rules.json: FirebaseRealtimeClient의 모든 정상 CRUD·투표�
   const chkDel = await client.deleteChecklist({ id: chkAdd.item.id });
   assert.equal(chkDel.ok, true);
 
-  // 6) 접속자 하트비트 & 해제
+  // 6) 접속자 하트비트 & 해제 (본인 auth.uid 경로에만 기록)
   const hb = await client.heartbeatPresence({ user: '아빠' });
   assert.equal(hb.ok, true);
+  assert.ok(server.getDb().trips.default.presence[client.getAuthUid()]);
   client.clearPresence();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(server.getDb().trips.default.presence, undefined);
 
   // 7) 일정 · 장소 삭제
   const schDel = await client.deleteSchedule({ id: schAdd.item.id });
@@ -441,6 +529,8 @@ test('database.rules.json: FirebaseRealtimeClient의 모든 정상 CRUD·투표�
   const tokyoClient = new FirebaseRealtimeClient({
     apiUrl: baseUrl,
     tripId: 'tokyo-2026',
+    firebaseApiKey: 'TEST_API_KEY',
+    storageImpl: createMemoryStorage(),
     fetchImpl: server.fetchImpl,
     maxRetries: 1
   });
@@ -451,7 +541,7 @@ test('database.rules.json: FirebaseRealtimeClient의 모든 정상 CRUD·투표�
   assert.equal(tokyoMeta.ok, true);
 });
 
-test('database.rules.json: 루트 덤프 · 전체 삭제 · 임의 필드 주입 · 대용량 스팸 차단', async () => {
+test('database.rules.json: 비인증(auth == null) 접근 전면 차단 + 인증 후에도 루트 덤프·전체 삭제·타인 presence 조작·스키마 위반 차단', async () => {
   const server = createRuleEnforcedMockServer({
     trips: {
       default: {
@@ -463,43 +553,80 @@ test('database.rules.json: 루트 덤프 · 전체 삭제 · 임의 필드 주�
           pin: '',
           updatedAt: '2026-05-01T00:00:00.000Z',
           updatedBy: '아빠'
+        },
+        presence: {
+          otherUserUid: { name: '엄마', lastSeen: 1700000000000 }
         }
       }
     }
   });
   const baseUrl = 'https://jtravel-66d59-default-rtdb.asia-southeast1.firebasedatabase.app';
-  const req = (pathSuffix, method = 'GET', body) =>
+  const anon = server.issueTokenForUid('attackerUid1');
+
+  const reqUnauth = (pathSuffix, method = 'GET', body) =>
     server.fetchImpl(`${baseUrl}${pathSuffix}.json`, {
       method,
       ...(body !== undefined ? { body: JSON.stringify(body) } : {})
     });
 
-  // 1) 전체 DB / 여행 목록 읽기 차단
-  assert.equal((await req('', 'GET')).status, 401);
-  assert.equal((await req('/trips', 'GET')).status, 401);
-  assert.equal((await req('/trips/invalid_trip_id_that_is_way_too_long_12345', 'GET')).status, 401);
+  const reqAuth = (pathSuffix, method = 'GET', body) =>
+    server.fetchImpl(`${baseUrl}${pathSuffix}.json?auth=${encodeURIComponent(anon.idToken)}`, {
+      method,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {})
+    });
 
-  // 2) 루트 / 여행 전체 / 컬렉션 전체 삭제 및 덮어쓰기 차단
-  assert.equal((await req('', 'DELETE')).status, 401);
-  assert.equal((await req('/trips', 'DELETE')).status, 401);
-  assert.equal((await req('/trips/default', 'DELETE')).status, 401);
-  assert.equal((await req('/trips/default/meta', 'DELETE')).status, 401);
-  assert.equal((await req('/trips/default/schedule', 'DELETE')).status, 401);
-  assert.equal((await req('/trips/default/restaurants', 'DELETE')).status, 401);
-  assert.equal((await req('/trips/default/checklist', 'DELETE')).status, 401);
-  assert.equal((await req('/trips/default/presence', 'DELETE')).status, 401);
+  // 0) 비인증(auth == null) 요청은 유효한 경로라도 읽기/쓰기 전면 차단
+  assert.equal((await reqUnauth('', 'GET')).status, 401);
+  assert.equal((await reqUnauth('/trips', 'GET')).status, 401);
+  assert.equal((await reqUnauth('/trips/default', 'GET')).status, 401);
+  assert.equal((await reqUnauth('/trips/default/meta', 'PATCH', {
+    title: '무단수정',
+    updatedAt: '2026-05-01T00:00:00.000Z',
+    updatedBy: '외부인'
+  })).status, 401);
+  assert.equal((await reqUnauth('/trips/default/presence/someone', 'PUT', {
+    name: '외부인',
+    lastSeen: Date.now()
+  })).status, 401);
 
-  // 3) 허용되지 않은 경로 및 임의 필드 주입 차단
-  assert.equal((await req('/spam', 'PUT', { hello: 'world' })).status, 401);
-  assert.equal((await req('/trips/default/evil', 'PUT', { hack: true })).status, 401);
-  assert.equal((await req('/trips/default/meta', 'PATCH', {
+  // 1) 인증된 사용자라도 전체 DB / 여행 목록 읽기 차단
+  assert.equal((await reqAuth('', 'GET')).status, 401);
+  assert.equal((await reqAuth('/trips', 'GET')).status, 401);
+  assert.equal((await reqAuth('/trips/invalid_trip_id_that_is_way_too_long_12345', 'GET')).status, 401);
+
+  // 2) 인증된 사용자라도 루트 / 여행 전체 / 컬렉션 전체 삭제 및 덮어쓰기 차단
+  assert.equal((await reqAuth('', 'DELETE')).status, 401);
+  assert.equal((await reqAuth('/trips', 'DELETE')).status, 401);
+  assert.equal((await reqAuth('/trips/default', 'DELETE')).status, 401);
+  assert.equal((await reqAuth('/trips/default/meta', 'DELETE')).status, 401);
+  assert.equal((await reqAuth('/trips/default/schedule', 'DELETE')).status, 401);
+  assert.equal((await reqAuth('/trips/default/restaurants', 'DELETE')).status, 401);
+  assert.equal((await reqAuth('/trips/default/checklist', 'DELETE')).status, 401);
+  assert.equal((await reqAuth('/trips/default/presence', 'DELETE')).status, 401);
+
+  // 3) 타인의 presence 노드 덮어쓰기·삭제 차단 (auth.uid === $uid 강제)
+  assert.equal((await reqAuth('/trips/default/presence/otherUserUid', 'PUT', {
+    name: '사칭',
+    lastSeen: Date.now()
+  })).status, 401);
+  assert.equal((await reqAuth('/trips/default/presence/otherUserUid', 'DELETE')).status, 401);
+  // 본인 UID presence는 허용
+  assert.equal((await reqAuth(`/trips/default/presence/${anon.uid}`, 'PUT', {
+    name: '아빠',
+    lastSeen: Date.now()
+  })).status, 200);
+
+  // 4) 허용되지 않은 경로 및 임의 필드 주입 차단
+  assert.equal((await reqAuth('/spam', 'PUT', { hello: 'world' })).status, 401);
+  assert.equal((await reqAuth('/trips/default/evil', 'PUT', { hack: true })).status, 401);
+  assert.equal((await reqAuth('/trips/default/meta', 'PATCH', {
     updatedAt: '2026-05-01T00:00:00.000Z',
     updatedBy: '해커',
     injectedField: 'bad'
   })).status, 401);
 
-  // 4) 스키마 위반 (ID 불일치, 잘못된 시간, 범위 초과 일수, 대용량 메모, 없는 식당 투표) 차단
-  assert.equal((await req('/trips/default/schedule/sch_1', 'PUT', {
+  // 5) 스키마 위반 (ID 불일치, 잘못된 시간, 범위 초과 일수, 대용량 메모, 없는 식당 투표) 차단
+  assert.equal((await reqAuth('/trips/default/schedule/sch_1', 'PUT', {
     id: 'different_id',
     day: 1,
     time: '10:00',
@@ -511,7 +638,7 @@ test('database.rules.json: 루트 덤프 · 전체 삭제 · 임의 필드 주�
     updatedBy: '아빠'
   })).status, 401);
 
-  assert.equal((await req('/trips/default/schedule/sch_2', 'PUT', {
+  assert.equal((await reqAuth('/trips/default/schedule/sch_2', 'PUT', {
     id: 'sch_2',
     day: 99,
     time: '10:00',
@@ -523,7 +650,7 @@ test('database.rules.json: 루트 덤프 · 전체 삭제 · 임의 필드 주�
     updatedBy: '아빠'
   })).status, 401);
 
-  assert.equal((await req('/trips/default/schedule/sch_3', 'PUT', {
+  assert.equal((await reqAuth('/trips/default/schedule/sch_3', 'PUT', {
     id: 'sch_3',
     day: 1,
     time: '10:00',
@@ -536,5 +663,57 @@ test('database.rules.json: 루트 덤프 · 전체 삭제 · 임의 필드 주�
     updatedBy: '아빠'
   })).status, 401);
 
-  assert.equal((await req('/trips/default/restaurants/nonexistent_rest/votes/user1', 'PUT', '해커')).status, 401);
+  assert.equal((await reqAuth('/trips/default/restaurants/nonexistent_rest/votes/user1', 'PUT', '해커')).status, 401);
+});
+
+test('FirebaseRealtimeClient: 익명 토큰 만료(401) 자동 갱신 재시도 및 중복 signUp 방지', async () => {
+  const server = createRuleEnforcedMockServer();
+  const baseUrl = 'https://jtravel-66d59-default-rtdb.asia-southeast1.firebasedatabase.app';
+  let signUpCalls = 0;
+  let refreshCalls = 0;
+
+  const wrappedFetch = async (url, opts) => {
+    if (url.startsWith(FIREBASE_AUTH_SIGNUP_URL)) signUpCalls += 1;
+    if (url.startsWith(FIREBASE_AUTH_REFRESH_URL)) refreshCalls += 1;
+    return server.fetchImpl(url, opts);
+  };
+
+  let fakeNow = 1_700_000_000_000;
+  const storage = createMemoryStorage();
+  const client = new FirebaseRealtimeClient({
+    apiUrl: baseUrl,
+    tripId: '',
+    firebaseApiKey: 'TEST_API_KEY',
+    storageImpl: storage,
+    nowImpl: () => fakeNow,
+    fetchImpl: wrappedFetch,
+    maxRetries: 1
+  });
+
+  // 동시에 3개 요청이 나가도 accounts:signUp은 정확히 1회만 호출
+  const [r1, r2, r3] = await Promise.all([
+    client.getAll(),
+    client.saveMeta({ meta: { title: '동시 요청 테스트' }, user: '아빠' }),
+    client.heartbeatPresence({ user: '아빠' })
+  ]);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.equal(r3.ok, true);
+  assert.equal(signUpCalls, 1, '동시 요청 시 익명 계정이 중복 생성되면 안 됨');
+
+  // 서버에서 현재 토큰이 갑자기 만료(401)돼도 자동으로 refresh 후 투명 재시도
+  const firstToken = client._authState.idToken;
+  const firstUid = client.getAuthUid();
+  server.revokeToken(firstToken);
+
+  const afterRevoke = await client.getAll();
+  assert.equal(afterRevoke.ok, true);
+  assert.equal(refreshCalls, 1, '401 발생 시 securetoken 갱신이 자동 호출되어야 함');
+  assert.equal(client.getAuthUid(), firstUid, '토큰 갱신 후에도 동일 익명 UID를 유지해야 함');
+  assert.notEqual(client._authState.idToken, firstToken);
+
+  // 56분 경과(만료 4분 전) 시 선제 갱신
+  fakeNow += 56 * 60 * 1000;
+  await client.getAll();
+  assert.equal(refreshCalls, 2, '만료 5분 전 버퍼 도달 시 선제 토큰 갱신이 동작해야 함');
 });

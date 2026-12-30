@@ -22,6 +22,7 @@ import {
 } from '../src/share.js';
 import {
   DEFAULT_API_URL,
+  DEFAULT_FIREBASE_API_KEY,
   DEFAULT_ADMIN_PIN,
   getEffectiveAdminPin,
   verifyAdminPin,
@@ -423,11 +424,11 @@ test('UI 라벨 일관성 및 Smart Paste 모달 마크업 검증: 장소 용어
   assert.ok(!indexHtml.includes('식당 투표'), 'index.html에 "식당 투표" 문구가 없어야 함');
   assert.match(indexHtml, /<title>jTravel<\/title>/);
   assert.match(indexHtml, /apple-mobile-web-app-title" content="jTravel"/);
-  assert.match(indexHtml, /styles\.css\?v=17/);
-  assert.match(indexHtml, /src\/main\.js\?v=17/);
-  assert.match(indexHtml, /icon-180\.png\?v=17/);
-  assert.match(indexHtml, /icon\.svg\?v=17/);
-  assert.match(indexHtml, /manifest\.webmanifest\?v=17/);
+  assert.match(indexHtml, /styles\.css\?v=18/);
+  assert.match(indexHtml, /src\/main\.js\?v=18/);
+  assert.match(indexHtml, /icon-180\.png\?v=18/);
+  assert.match(indexHtml, /icon\.svg\?v=18/);
+  assert.match(indexHtml, /manifest\.webmanifest\?v=18/);
   assert.ok(!indexHtml.includes('</script></script>'), 'index.html에 중복 </script> 닫는 태그가 없어야 함');
   assert.match(indexHtml, /leaflet@1\.9\.4|leaflet\/1\.9\.4/);
   assert.match(indexHtml, /theme-color" content="#F7F7F8"/);
@@ -1046,9 +1047,9 @@ test('타이포그래피 앱 아이콘: icon.svg + icon-180.png + icon-512.png �
   assert.equal(manifest.name, 'jTravel');
   assert.equal(manifest.short_name, 'jTravel');
   assert.equal(manifest.background_color, '#FFFFFF');
-  assert.ok(manifest.icons.some((i) => i.src.includes('icon.svg?v=17')));
-  assert.ok(manifest.icons.some((i) => i.src.includes('icon-180.png?v=17') && i.sizes === '180x180'));
-  assert.ok(manifest.icons.some((i) => i.src.includes('icon-512.png?v=17') && i.sizes === '512x512'));
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon.svg?v=18')));
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon-180.png?v=18') && i.sizes === '180x180'));
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon-512.png?v=18') && i.sizes === '512x512'));
 });
 
 test('구글맵 지원 & 해외여행 대응: URL 생성, 공유 문구 파싱, 좌표 추출, 글로벌 지오코딩 & 글로벌 타일 판별', async () => {
@@ -1175,6 +1176,17 @@ test('여행별 데이터 분리(tripId & 공유 링크 & 캐시 격리): 기본
     defaultApiUrl: DEFAULT_API_URL,
     eventSourceImpl: null,
     fetchImpl: async (url) => {
+      if (url.includes('identitytoolkit.googleapis.com')) {
+        return {
+          ok: true,
+          text: async () => JSON.stringify({
+            idToken: 'mock_anon_tok',
+            refreshToken: 'mock_ref_tok',
+            expiresIn: '3600',
+            localId: 'mock_uid_1'
+          })
+        };
+      }
       seenRequests.push(url);
       const isOsaka = url.includes('/trips/osaka2026');
       return {
@@ -1197,7 +1209,7 @@ test('여행별 데이터 분리(tripId & 공유 링크 & 캐시 격리): 기본
   assert.equal(addRes.ok, true);
   assert.equal(store.state.tripId, 'osaka2026');
   assert.equal(store.state.isDefaultSheet, false);
-  assert.ok(seenRequests.some((u) => u.includes('/trips/osaka2026.json')));
+  assert.ok(seenRequests.some((u) => u.includes('/trips/osaka2026.json?auth=mock_anon_tok')));
   assert.equal(store.state.savedTrips.length, 2);
 
   // 기본 경주 여행으로 복귀 시 /trips/default.json 경로 확인
@@ -1205,7 +1217,7 @@ test('여행별 데이터 분리(tripId & 공유 링크 & 캐시 격리): 기본
   assert.equal(backRes.ok, true);
   assert.equal(store.state.tripId, '');
   assert.equal(store.state.isDefaultSheet, true);
-  assert.ok(seenRequests.some((u) => u.includes('/trips/default.json')));
+  assert.ok(seenRequests.some((u) => u.includes('/trips/default.json?auth=mock_anon_tok')));
 
   store.stopPolling();
 });
@@ -1537,9 +1549,34 @@ test('TripStore + Firebase SSE(EventSource): 0.2초 실시간 푸시 반영, pen
 
   let resolveWrite;
   let getCount = 0;
+  let refreshCalls = 0;
   const mockFetch = async (url, opts = {}) => {
+    if (url.includes('identitytoolkit.googleapis.com')) {
+      return {
+        ok: true,
+        text: async () => JSON.stringify({
+          idToken: 'sse_tok_1',
+          refreshToken: 'sse_ref_1',
+          expiresIn: '3600',
+          localId: 'sse_uid_1'
+        })
+      };
+    }
+    if (url.includes('securetoken.googleapis.com')) {
+      refreshCalls += 1;
+      return {
+        ok: true,
+        text: async () => JSON.stringify({
+          id_token: `sse_tok_${1 + refreshCalls}`,
+          refresh_token: 'sse_ref_1',
+          expires_in: '3600',
+          user_id: 'sse_uid_1'
+        })
+      };
+    }
     const method = (opts.method || 'GET').toUpperCase();
-    if (method === 'GET' && url.endsWith('/trips/default.json')) {
+    const u = new URL(url);
+    if (method === 'GET' && u.pathname.endsWith('/trips/default.json')) {
       getCount += 1;
       return {
         ok: true,
@@ -1570,9 +1607,11 @@ test('TripStore + Firebase SSE(EventSource): 0.2초 실시간 푸시 반영, pen
   });
 
   await store.init('');
+  await new Promise((r) => setTimeout(r, 10));
   assert.equal(createdSources.length, 1);
-  assert.equal(createdSources[0].url, `${DEFAULT_API_URL}/trips/default.json`);
+  assert.equal(createdSources[0].url, `${DEFAULT_API_URL}/trips/default.json?auth=sse_tok_1`);
   assert.equal(getCount, 1);
+  assert.ok(DEFAULT_FIREBASE_API_KEY.startsWith('AIza'));
 
   const es = createdSources[0];
   es.onopen?.();
@@ -1609,11 +1648,19 @@ test('TripStore + Firebase SSE(EventSource): 0.2초 실시간 푸시 반영, pen
   });
   assert.ok(store.state.data.schedule.some((s) => s.id === 'sch_local'), 'pendingWrites > 0 동안 SSE가 로컬 낙관적 추가를 되돌리면 안 됨');
 
+  await new Promise((r) => setTimeout(r, 10));
   resolveWrite();
   await writePromise;
   assert.equal(store.pendingWrites, 0);
 
-  // 3) UI 검증: 헤더에 'Firebase 실시간', 관리자 모드에서 설정 탭 'Firebase 실시간 연결됨' + 접이식 '구글 시트로 직접 연동하기 (선택)'
+  // 3) SSE auth_revoked 이벤트 수신 시 익명 토큰 즉시 갱신 후 재연결
+  es.emit('auth_revoked', {});
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(refreshCalls, 1, 'SSE auth_revoked 시 즉시 토큰 갱신 호출');
+  assert.equal(createdSources.length, 2);
+  assert.equal(createdSources[1].url, `${DEFAULT_API_URL}/trips/default.json?auth=sse_tok_2`);
+
+  // 4) UI 검증: 헤더에 'Firebase 실시간', 관리자 모드에서 설정 탭 'Firebase 실시간 연결됨' + 접이식 '구글 시트로 직접 연동하기 (선택)'
   assert.equal(store.unlockAdmin(DEFAULT_ADMIN_PIN).ok, true);
   store.setUI({ activeTab: 'setup' });
   const setupHtml = renderApp(store.state);
@@ -1623,7 +1670,7 @@ test('TripStore + Firebase SSE(EventSource): 0.2초 실시간 푸시 반영, pen
   assert.match(setupHtml, /<details class="setup-accordion"/);
 
   store.stopPolling();
-  assert.equal(es.closed, true, 'stopPolling 호출 시 SSE EventSource가 깔끔하게 종료되어야 함');
+  assert.equal(createdSources[1].closed, true, 'stopPolling 호출 시 SSE EventSource가 깔끔하게 종료되어야 함');
 });
 
 test('관리자 전용 설정 보호: 비관리자 4슬롯 모바일/3탭 데스크톱 + setup 라우팅 차단 + 관리자 진입/종료', () => {
@@ -1743,11 +1790,23 @@ test('관리자 암호 검증(기본값 4741, 커스텀 meta.adminPin) & Firebas
     defaultApiUrl: DEFAULT_API_URL,
     eventSourceImpl: null,
     fetchImpl: async (url, opts = {}) => {
+      if (url.includes('identitytoolkit.googleapis.com')) {
+        return {
+          ok: true,
+          text: async () => JSON.stringify({
+            idToken: 'pin_tok_1',
+            refreshToken: 'pin_ref_1',
+            expiresIn: '3600',
+            localId: 'pin_uid_1'
+          })
+        };
+      }
       const method = (opts.method || 'GET').toUpperCase();
+      const u = new URL(url);
       if (method === 'GET') {
         return { ok: true, text: async () => JSON.stringify(db) };
       }
-      if (method === 'PATCH' && url.endsWith('/meta.json')) {
+      if (method === 'PATCH' && u.pathname.endsWith('/meta.json')) {
         const body = JSON.parse(opts.body);
         patches.push(body);
         db.meta = { ...db.meta, ...body };

@@ -3,7 +3,7 @@
  * 보안 원칙: 공유 링크 해시(#api=... / #trip=...)에는 절대 PIN을 포함하지 않음!
  */
 
-import { isFirebaseUrl } from './constants.js?v=17';
+import { isFirebaseUrl } from './constants.js?v=18';
 
 export { isFirebaseUrl };
 
@@ -15,6 +15,7 @@ export const STORAGE_KEYS = {
   USER_PICKED: 'ftp_user_picked_v1',
   PIN: 'ftp_pin_v1',
   ADMIN_MODE: 'jtravel_admin_v1',
+  FIREBASE_AUTH: 'jtravel_fb_anon_auth_v1',
   DEMO_DATA: 'ftp_demo_data_v2',
   MAP_AUTO_ADD: 'ftp_map_auto_add_v1'
 };

@@ -2,7 +2,7 @@
  * 앱 진입점 (부트스트랩, 이벤트 위임, Apple 뒤로가기, 스크롤 컴팩트 헤더, 실시간 동기화)
  */
 
-import { TripStore, resolveBackNavigation } from './store.js?v=17';
+import { TripStore, resolveBackNavigation } from './store.js?v=18';
 import {
   APP_NAME,
   DEFAULT_API_URL,
@@ -16,7 +16,7 @@ import {
   buildScheduleDraftFromPlace,
   getPlaceCategoryMeta,
   createMultiTapDetector
-} from './constants.js?v=17';
+} from './constants.js?v=18';
 import {
   STORAGE_KEYS,
   buildShareLink,
@@ -28,7 +28,7 @@ import {
   mergeAddressIntoMemo,
   hasAdminUrlTrigger,
   stripAdminFromUrl
-} from './share.js?v=17';
+} from './share.js?v=18';
 import {
   renderApp,
   renderPlacesResults,
@@ -43,8 +43,8 @@ import {
   renderPinPromptModal,
   renderAdminUnlockModal,
   showToast
-} from './ui.js?v=17';
-import { PlacesMapController } from './map.js?v=17';
+} from './ui.js?v=18';
+import { PlacesMapController } from './map.js?v=18';
 
 const store = new TripStore();
 const appRoot = document.getElementById('app');

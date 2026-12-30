@@ -2,11 +2,12 @@
  * 중앙 상태 스토어 + Firebase 0.2초 SSE 실시간 푸시 / Apps Script 5초 폴링 + 0ms 낙관적 UI + 충돌 처리
  */
 
-import { FirebaseRealtimeClient, AppsScriptClient, LocalDemoClient } from './api.js?v=17';
+import { FirebaseRealtimeClient, AppsScriptClient, LocalDemoClient } from './api.js?v=18';
 import {
   APP_NAME,
   DEFAULT_USER_NAME,
   DEFAULT_API_URL,
+  DEFAULT_FIREBASE_API_KEY,
   LEGACY_DEFAULT_APPS_SCRIPT_URL,
   DEFAULT_TRIP_DAYS,
   isFirebaseUrl,
@@ -19,14 +20,14 @@ import {
   normalizeTime,
   normalizeDate,
   verifyAdminPin
-} from './constants.js?v=17';
+} from './constants.js?v=18';
 import {
   STORAGE_KEYS,
   parseShareHashParams,
   isValidBackendUrl,
   extractFirstUrl,
   normalizeTripId
-} from './share.js?v=17';
+} from './share.js?v=18';
 
 export const POLL_INTERVAL_MS = 5000;
 export const FIREBASE_FALLBACK_POLL_MS = 15000;
@@ -79,12 +80,20 @@ function shallowArrayEqual(a, b) {
 }
 
 export class TripStore {
-  constructor({ storage, sessionStorage, fetchImpl, eventSourceImpl, defaultApiUrl = DEFAULT_API_URL } = {}) {
+  constructor({
+    storage,
+    sessionStorage,
+    fetchImpl,
+    eventSourceImpl,
+    defaultApiUrl = DEFAULT_API_URL,
+    defaultFirebaseApiKey = DEFAULT_FIREBASE_API_KEY
+  } = {}) {
     this.storage = storage || (typeof localStorage !== 'undefined' ? localStorage : createMemoryStorage());
     this.sessionStorage = sessionStorage;
     this._sessionStorage = sessionStorage || (typeof globalThis.sessionStorage !== 'undefined' ? globalThis.sessionStorage : createMemoryStorage());
     this.fetchImpl = fetchImpl;
     this.eventSourceImpl = eventSourceImpl;
+    this.defaultFirebaseApiKey = String(defaultFirebaseApiKey || '').trim();
     this.demoClient = new LocalDemoClient(this.storage);
     this.remoteClient = null;
     this.listeners = new Set();
@@ -166,11 +175,16 @@ export class TripStore {
   _createRemoteClient(apiUrl, tripId = '', opts = {}) {
     const cleanUrl = normalizeUrlForCompare(apiUrl);
     if (isFirebaseUrl(cleanUrl)) {
+      const firebaseApiKey = opts.firebaseApiKey !== undefined
+        ? opts.firebaseApiKey
+        : (cleanUrl === this.defaultApiUrl ? this.defaultFirebaseApiKey : '');
       return new FirebaseRealtimeClient({
         apiUrl: cleanUrl,
         tripId,
+        firebaseApiKey,
         fetchImpl: this.fetchImpl,
         eventSourceImpl: this.eventSourceImpl,
+        storageImpl: this.storage,
         sessionStorageImpl: this.sessionStorage,
         ...opts
       });
